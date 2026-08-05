@@ -1,0 +1,3 @@
+[submodule "ga4gh/workflow-execution-service-schemas"]
+	path = ga4gh/workflow-execution-service-schemas
+	url = https://github.com/ga4gh/workflow-execution-service-schemas.git
