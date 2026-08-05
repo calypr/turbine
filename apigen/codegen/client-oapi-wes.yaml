@@ -1,0 +1,4 @@
+package: wes
+generate:
+  client: true
+  models: true

@@ -1,0 +1,74 @@
+package server
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3/middleware/recover"
+
+	"github.com/spf13/cobra"
+)
+
+var Port = 9080
+
+var Cmd = &cobra.Command{
+	Use:     "serve",
+	Aliases: []string{"run"},
+	Short:   "Starts the DRS Object API server",
+	Run: func(cmd *cobra.Command, args []string) {
+		logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		slog.SetDefault(logger)
+
+		fatal := func(msg string, args ...any) {
+			logger.Error(msg, args...)
+			os.Exit(1)
+		}
+
+		// Build Fiber runtime and middleware pipeline.
+		app := fiber.New(fiber.Config{
+			ReadTimeout:    30 * time.Second,
+			WriteTimeout:   120 * time.Second,
+			IdleTimeout:    120 * time.Second,
+			ReadBufferSize: 64 * 1024,
+			AppName:        "Syfon DRS Server",
+		})
+		app.Use(recover.New())
+
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(sigCh)
+
+		addr := fmt.Sprintf(":%d", Port)
+		logger.Info("server starting", "addr", addr)
+
+		errCh := make(chan error, 1)
+		go func() {
+			if err := app.Listen(addr); err != nil {
+				errCh <- err
+			}
+		}()
+
+		select {
+		case err := <-errCh:
+			fatal("server listen failed", "err", err)
+		case sig := <-sigCh:
+			logger.Info("shutdown signal received", "signal", sig.String())
+		case <-cmd.Context().Done():
+			logger.Info("shutdown requested by context cancellation")
+		}
+
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := app.ShutdownWithContext(shutdownCtx); err != nil {
+			fatal("server shutdown failed", "err", err)
+		}
+		logger.Info("server shutdown complete")
+
+	},
+}
