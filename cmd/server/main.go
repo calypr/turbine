@@ -9,7 +9,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/adaptor"
 	"github.com/gofiber/fiber/v3/middleware/recover"
 
 	generated_wes "github.com/calypr/turbine/apigen/server/wes"
@@ -43,12 +44,15 @@ var Cmd = &cobra.Command{
 		})
 		app.Use(recover.New())
 
-		// Initialize and register WES server handlers.
+		// Generate OpenAPI routes as net/http handlers, then mount them on Fiber v3.
+		// Fiber's adaptor preserves the generated request/response semantics while
+		// keeping Fiber as the process's HTTP server.
 		wesSrv := wes.NewWESServer()
 		handler := generated_wes.NewStrictHandler(wesSrv, nil)
-		generated_wes.RegisterHandlersWithOptions(app, handler, generated_wes.FiberServerOptions{
+		wesHandler := generated_wes.HandlerWithOptions(handler, generated_wes.StdHTTPServerOptions{
 			BaseURL: "/ga4gh/wes/v1",
 		})
+		app.Use(adaptor.HTTPHandler(wesHandler))
 
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)

@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := build
 OPENAPI ?= ga4gh/workflow-execution-service-schemas/openapi/workflow_execution_service.openapi.yaml
-OAPI_CODEGEN ?= go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.5.0
+OAPI_CODEGEN ?= go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.8.0
 REDOCLY_IMAGE ?= redocly/cli:latest
 YQ_IMAGE ?= mikefarah/yq:latest
 MKDOCS_IMAGE ?= squidfunk/mkdocs-material:latest
@@ -19,7 +19,7 @@ CLIENT_TAG_PREFIX ?= client
 
 CODEGEN_CONFIG_DIR ?= apigen/codegen
 
-OAPI_WES_GIN_CONFIG ?= $(CODEGEN_CONFIG_DIR)/oapi-wes.yaml
+OAPI_WES_FIBER_CONFIG ?= $(CODEGEN_CONFIG_DIR)/oapi-wes.yaml
 CLIENT_OAPI_WES_CONFIG ?= $(CODEGEN_CONFIG_DIR)/client-oapi-wes.yaml
 
 
@@ -86,9 +86,9 @@ gen:
 gen-server:
 	@set -euo pipefail; \
 	mkdir -p apigen/server/wes ; \
-	echo "Generating Fiber v3 strict server bindings with oapi-codegen..."; \
-	GOTOOLCHAIN=local $(OAPI_CODEGEN) -config "$(OAPI_WES_GIN_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > apigen/server/wes/wes.gen.go; \
-	echo "Generated Fiber v3 strict server bindings into ./apigen/server/wes/wes.gen.go";
+	echo "Generating standard-library strict server bindings for Fiber v3 with oapi-codegen..."; \
+	$(OAPI_CODEGEN) -config "$(OAPI_WES_FIBER_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > apigen/server/wes/wes.gen.go; \
+	echo "Generated Fiber v3-compatible strict server bindings into ./apigen/server/wes/wes.gen.go";
 
 .PHONY: gen-client
 gen-client:
@@ -99,7 +99,7 @@ gen-client:
 	  exit 1; \
 	fi; \
 	echo "Generating separate client bindings with oapi-codegen..."; \
-	GOTOOLCHAIN=local $(OAPI_CODEGEN) -config "$(CLIENT_OAPI_WES_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > apigen/client/wes/wes.gen.go; \
+	$(OAPI_CODEGEN) -config "$(CLIENT_OAPI_WES_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > apigen/client/wes/wes.gen.go; \
 	echo "Generated WES client bindings into ./apigen/client/wes/wes.gen.go";
 
 .PHONY: test
