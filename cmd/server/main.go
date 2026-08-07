@@ -12,6 +12,9 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v3/middleware/recover"
 
+	generated_wes "github.com/calypr/turbine/apigen/server/wes"
+	wes "github.com/calypr/turbine/server"
+
 	"github.com/spf13/cobra"
 )
 
@@ -39,6 +42,13 @@ var Cmd = &cobra.Command{
 			AppName:        "Syfon DRS Server",
 		})
 		app.Use(recover.New())
+
+		// Initialize and register WES server handlers.
+		wesSrv := wes.NewWESServer()
+		handler := generated_wes.NewStrictHandler(wesSrv, nil)
+		generated_wes.RegisterHandlersWithOptions(app, handler, generated_wes.FiberServerOptions{
+			BaseURL: "/ga4gh/wes/v1",
+		})
 
 		sigCh := make(chan os.Signal, 1)
 		signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
