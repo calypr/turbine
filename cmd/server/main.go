@@ -40,7 +40,7 @@ var Cmd = &cobra.Command{
 			WriteTimeout:   120 * time.Second,
 			IdleTimeout:    120 * time.Second,
 			ReadBufferSize: 64 * 1024,
-			AppName:        "Syfon DRS Server",
+			AppName:        "Turbine DRS Server",
 		})
 		app.Use(recover.New())
 
