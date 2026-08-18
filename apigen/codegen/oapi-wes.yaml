@@ -1,7 +1,7 @@
 package: wes
 generate:
   models: true
-  fiber-server: true
+  std-http-server: true
   strict-server: true
 output-options:
   skip-prune: false
