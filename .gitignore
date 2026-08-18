@@ -1,0 +1,17 @@
+# Build artifacts
+/turbine
+/bin/
+
+# Local tooling caches
+/.gocache/
+/.tmp/
+
+# Go
+vendor/
+
+# Editor / OS
+.DS_Store
+*.log
+
+# Note: generated apigen/**/wes.gen.go files are committed on purpose and
+# must stay tracked — do not gitignore them.

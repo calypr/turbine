@@ -8,6 +8,9 @@ MKDOCS_IMAGE ?= squidfunk/mkdocs-material:latest
 OPENAPI_DIR ?= apigen/openapi
 CODEGEN_CONFIG_DIR ?= apigen/codegen
 
+# Path to the GA4GH schemas git submodule (the canonical OpenAPI source of truth).
+SCHEMAS_SUBMODULE ?= ga4gh/workflow-execution-service-schemas
+
 AUTO_INIT_SUBMODULE ?= 0
 GOCACHE ?= $(PWD)/.gocache
 REMOTE ?= origin
@@ -16,8 +19,6 @@ DRY_RUN ?= 0
 RUN_TESTS ?= 1
 APIGEN_TAG_PREFIX ?= apigen
 CLIENT_TAG_PREFIX ?= client
-
-CODEGEN_CONFIG_DIR ?= apigen/codegen
 
 OAPI_WES_FIBER_CONFIG ?= $(CODEGEN_CONFIG_DIR)/oapi-wes.yaml
 CLIENT_OAPI_WES_CONFIG ?= $(CODEGEN_CONFIG_DIR)/client-oapi-wes.yaml
@@ -206,7 +207,9 @@ release-check-clean-apigen:
 .PHONY: release-check-clean-client
 release-check-clean-client:
 	@set -euo pipefail; \
-	dirty="$$(git status --porcelain -- client)"; \
+	# The client bindings live in apigen/client (no separate Go module), so scope the
+	# clean-tree check to that directory.
+	dirty="$$(git status --porcelain -- apigen/client)"; \
 	if [[ -n "$$dirty" ]]; then \
 	  if [[ "$(DRY_RUN)" == "1" ]]; then \
 	    echo "WARN: client tree is dirty (dry run continuing)"; \
@@ -261,8 +264,8 @@ release-test-client:
 	  echo "Skipping client tests (RUN_TESTS=$(RUN_TESTS))"; \
 	  exit 0; \
 	fi; \
-	cd client; \
-	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test ./...
+	# Client bindings live in apigen/client within the root module.
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test ./apigen/client/...
 
 .PHONY: release-apigen
 release-apigen: release-check-clean-apigen release-check-apigen-tag release-test-apigen

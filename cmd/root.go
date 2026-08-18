@@ -26,10 +26,8 @@ var RootCmd = &cobra.Command{
 func init() {
 	defaultServerURL := strings.TrimSpace(os.Getenv("WES_SERVER_URL"))
 	if defaultServerURL == "" {
-		defaultServerURL = strings.TrimSpace(os.Getenv("WES_SERVER_URL"))
-	}
-	if defaultServerURL == "" {
-		defaultServerURL = "http://127.0.0.1:8080"
+		// Default matches the server's listen port (see cmd/server/main.go).
+		defaultServerURL = "http://127.0.0.1:9080"
 	}
 	RootCmd.PersistentFlags().StringVar(&serverBaseURL, "server", defaultServerURL, "Turbine server base URL")
 	RootCmd.AddCommand(server.Cmd)
