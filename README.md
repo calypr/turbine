@@ -12,7 +12,12 @@ three commands:
 
 The HTTP surface is generated from the canonical GA4GH OpenAPI spec with
 oapi-codegen; the business logic is a small in-memory store
-(`server/wes_server.go`). There is no persistence or external I/O.
+(`server/wes_server.go`). There is no persistence or external I/O yet — a
+database-backed store is on the roadmap (see below).
+
+Turbine is intended to be a **multi-engine WES front-end**: it dispatches runs
+to a family of pluggable workflow runners (Nextflow today; Snakemake, Sprocket,
+Cromwell, and Galaxy next).
 
 ## Requirements
 
@@ -94,15 +99,55 @@ make gen-server     # regenerate server bindings only
 make gen-client     # regenerate client bindings only
 ```
 
+## Workflow runners
+
+Turbine runs third-party workflow engines by delegating them to a
+[Funnel](https://github.com/calypr/funnel) (TES) backend: Turbine submits a
+single top-level TES task whose executor is a **runner image**, and that image
+runs the actual engine, dispatching each step back through TES.
+
+The first runner is **Nextflow** ([`runners/nextflow/`](runners/nextflow/README.md)),
+which runs a pipeline through the GA4GH TES executor via the `nf-ga4gh` plugin.
+
+```bash
+make runner-nextflow            # build the Nextflow runner image
+make runner-nextflow-local      # end-to-end test: local Funnel + smoke pipeline
+make runner-nextflow-clean      # remove image, test workspace, and test containers
+```
+
+Each runner lives under `runners/<engine>/` with its own Dockerfile, entrypoint,
+and README describing its environment contract and the `tesTask` JSON Turbine
+must emit to launch it.
+
+## Roadmap
+
+The server is built to front **multiple workflow engines** at once. Active work
+items:
+
+- **Multi-engine server** — serve several workflow engines concurrently, routing
+  each run to the right runner.
+- **New runners** (each under `runners/<engine>/`):
+  - [Snakemake](https://snakemake.github.io/) — a Snakemake runner.
+  - [Sprocket](https://github.com/stjude-rust-labs/sprocket) — a Sprocket runner.
+  - **Cromwell** — a **proxy** runner that forwards runs to the Cromwell API.
+  - **Galaxy** — a **proxy** runner that forwards runs to the Galaxy API.
+- **Config system** — a configuration file format for declaring the set of
+  workflow engines the server offers (runner image, engine name/version,
+  endpoint, credentials, etc.).
+- **Database interface** — an abstract storage layer persisting requests and job
+  history (replacing/augmenting the in-memory store).
+- **Postgres backend** — a Postgres implementation of that database interface.
+
 ## Project layout
 
 ```
 main.go                    entrypoint → cmd.RootCmd.Execute()
 cmd/                       Cobra CLI (root + serve/submit/list)
 server/wes_server.go       in-memory WES business logic
+runners/                   workflow runner images (nextflow, ...)
 apigen/                    generated OpenAPI bindings (do not hand-edit)
 internal/wesclient         thin wrapper over the generated client
-ga4gh/workflow-execution-schemas/   GA4GH schemas git submodule (spec source)
+ga4gh/workflow-execution-service-schemas/   GA4GH schemas git submodule (spec source)
 ```
 
 See [AGENTS.md](AGENTS.md) for the agent-oriented guide and task outline.

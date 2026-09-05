@@ -1,0 +1,47 @@
+# syntax=docker/dockerfile:1
+#
+# Turbine Nextflow runner image.
+#
+# This image runs a Nextflow pipeline (identified by a git URL or local path)
+# through the GA4GH Task Execution Service (TES) executor provided by the
+# `nf-ga4gh` Nextflow plugin. It does not contain the pipeline itself: the
+# pipeline is fetched at runtime, and each process step is dispatched as its
+# own TES task to the TES endpoint configured via the `TES_ENDPOINT` env var
+# (typically a Funnel server).
+#
+# See runners/nextflow/README.md for the full environment contract.
+
+ARG BASE_IMAGE=nextflow/nextflow
+ARG NEXTFLOW_VERSION=25.10.0
+FROM ${BASE_IMAGE}:${NEXTFLOW_VERSION}
+
+# Version of the nf-ga4gh plugin to bake into the image. The entrypoint pins
+# the config plugin id to this same version by default (overridable at runtime
+# via NF_GA4GH_VERSION).
+ARG NF_GA4GH_VERSION=1.5.0
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+COPY entrypoint.sh /usr/local/bin/turbine-nextflow-entrypoint
+COPY tes.config.tpl /opt/runner/tes.config.tpl
+RUN chmod +x /usr/local/bin/turbine-nextflow-entrypoint \
+    && mkdir -p /nf-work /nf-out
+
+# Nextflow does NOT auto-install plugins declared via `plugins { id ... }` in a
+# config. The plugin must be pre-installed into the Nextflow home plugin dir
+# ($NXF_HOME/plugins, i.e. /.nextflow/plugins in the base image) before the
+# TES executor becomes available. Install it now so the image is self-contained
+# and needs no network at run time.
+RUN nextflow plugin install "nf-ga4gh@${NF_GA4GH_VERSION}"
+
+# Shared work directory and pipeline output directory. Both are expected to be
+# bind-mounted to a host location that the TES/Funnel worker can also reach
+# (Nextflow must read step outputs back from the shared work directory).
+ENV NXF_WORK=/nf-work \
+    NXF_OUT=/nf-out
+
+VOLUME ["/nf-work", "/nf-out"]
+
+WORKDIR /nf-run
+
+ENTRYPOINT ["/usr/local/bin/turbine-nextflow-entrypoint"]

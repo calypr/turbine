@@ -303,3 +303,109 @@ build-gen3-auth-plugin:
 
 .PHONY: build-plugins
 build-plugins: build-local-auth-plugin build-gen3-auth-plugin
+
+# =============================================================================
+# Workflow runners
+#
+# The Nextflow runner image runs a Nextflow pipeline through the GA4GH TES
+# executor (nf-ga4gh plugin) against a TES endpoint (typically Funnel). See
+# runners/nextflow/README.md for the full environment contract.
+# =============================================================================
+RUNNER_NF_DIR ?= runners/nextflow
+RUNNER_NF_IMAGE ?= quay.io/calypr/turbine-nextflow
+RUNNER_NF_TAG ?= local
+RUNNER_NF_BASE ?= nextflow/nextflow
+RUNNER_NF_VERSION ?= 25.10.0
+FUNNEL_IMAGE ?= quay.io/ohsu-comp-bio/funnel:latest
+RUNNER_TEST_WORKSPACE ?= $(PWD)/.runner-test
+
+.PHONY: runner-nextflow
+runner-nextflow:
+	@set -euo pipefail; \
+	if ! command -v docker >/dev/null 2>&1; then \
+	  echo "ERROR: docker is required for 'make runner-nextflow'."; \
+	  exit 1; \
+	fi; \
+	echo "Building Nextflow runner image $(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG) (base $(RUNNER_NF_BASE):$(RUNNER_NF_VERSION))..."; \
+	docker build \
+	  --build-arg BASE_IMAGE="$(RUNNER_NF_BASE)" \
+	  --build-arg NEXTFLOW_VERSION="$(RUNNER_NF_VERSION)" \
+	  -t "$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" \
+	  "$(RUNNER_NF_DIR)"; \
+	echo "Built $(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)"
+
+.PHONY: runner-nextflow-local
+runner-nextflow-local:
+	@set -euo pipefail; \
+	echo "Running Nextflow runner end-to-end against a local Funnel TES server..."; \
+	RUNNER_IMAGE="$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" \
+	FUNNEL_IMAGE="$(FUNNEL_IMAGE)" \
+	TEST_WORKSPACE="$(RUNNER_TEST_WORKSPACE)" \
+	bash "$(RUNNER_NF_DIR)/local-test.sh"
+
+.PHONY: runner-nextflow-clean
+runner-nextflow-clean:
+	@set -euo pipefail; \
+	echo "Cleaning Nextflow runner artifacts..."; \
+	docker image rm "$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" >/dev/null 2>&1 || true; \
+	rm -rf "$(RUNNER_TEST_WORKSPACE)"; \
+	docker rm -f turbine-funnel-test turbine-runner-test >/dev/null 2>&1 || true; \
+	docker network rm turbine-nf-test >/dev/null 2>&1 || true; \
+	echo "Cleaned runner image, test workspace, and any test containers/network"
+
+# =============================================================================
+# Funnel (native, non-docker)
+#
+# Fetch or build a Funnel TES server and run it NATIVELY (as a host process)
+# so local testing of task deployment does not require docker-in-docker. Funnel
+# is a Go program (module github.com/ohsu-comp-bio/funnel); its "local" compute
+# driver still shells out to the host `docker` CLI to run step containers, which
+# is normal host docker — not di-d.
+#
+#   make funnel            # ensure a funnel binary is available (default: fetch)
+#   make funnel-fetch      # download a Funnel release binary
+#   make funnel-build      # build Funnel from source with Go
+#   make funnel-run        # start Funnel natively in the foreground
+#   make funnel-clean      # remove the Funnel working directory
+# =============================================================================
+FUNNEL_VERSION ?= v0.11.14
+FUNNEL_WORKDIR ?= $(PWD)/.funnel
+FUNNEL_BIN ?= $(FUNNEL_WORKDIR)/bin/funnel
+FUNNEL_GET ?= fetch
+FUNNEL_HOST ?= 127.0.0.1
+FUNNEL_HTTP_PORT ?= 8000
+FUNNEL_RPC_PORT ?= 9090
+FUNNEL_ALLOWED_DIRS ?= $(FUNNEL_WORKDIR)
+
+.PHONY: funnel
+funnel:
+	@bash "$(RUNNER_NF_DIR)/funnel.sh" ensure
+
+.PHONY: funnel-fetch
+funnel-fetch:
+	@FUNNEL_VERSION="$(FUNNEL_VERSION)" \
+	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
+	bash "$(RUNNER_NF_DIR)/funnel.sh" fetch
+
+.PHONY: funnel-build
+funnel-build:
+	@FUNNEL_VERSION="$(FUNNEL_VERSION)" \
+	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
+	bash "$(RUNNER_NF_DIR)/funnel.sh" build
+
+.PHONY: funnel-run
+funnel-run:
+	@FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
+	FUNNEL_HOST="$(FUNNEL_HOST)" FUNNEL_HTTP_PORT="$(FUNNEL_HTTP_PORT)" \
+	FUNNEL_RPC_PORT="$(FUNNEL_RPC_PORT)" FUNNEL_ALLOWED_DIRS="$(FUNNEL_ALLOWED_DIRS)" \
+	bash "$(RUNNER_NF_DIR)/funnel.sh" run
+
+.PHONY: funnel-version
+funnel-version:
+	@FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
+	bash "$(RUNNER_NF_DIR)/funnel.sh" version
+
+.PHONY: funnel-clean
+funnel-clean:
+	@FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" \
+	bash "$(RUNNER_NF_DIR)/funnel.sh" clean
