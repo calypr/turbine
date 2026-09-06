@@ -115,6 +115,18 @@ make runner-nextflow-local      # end-to-end test: local Funnel + smoke pipeline
 make runner-nextflow-clean      # remove image, test workspace, and test containers
 ```
 
+The **echo** runner ([`runners/echo/`](runners/echo/README.md)) is a trivial,
+dependency-free runner for client and API testing: it does not run an engine or
+talk to a TES backend — it just echoes back the inputs it was handed to its
+output directory and exits. It is the reference "no-op executor" for exercising
+the request-submission, status-polling, and output-retrieval plumbing.
+
+```bash
+make runner-echo                 # build the echo runner image
+make runner-echo-local           # run + assert the echoed inputs (direct docker run)
+make runner-echo-clean           # remove image and test workspace
+```
+
 Each runner lives under `runners/<engine>/` with its own Dockerfile, entrypoint,
 and README describing its environment contract and the `tesTask` JSON Turbine
 must emit to launch it.
