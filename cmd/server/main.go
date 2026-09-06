@@ -13,18 +13,46 @@ import (
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
 	"github.com/gofiber/fiber/v3/middleware/recover"
 
-	generated_wes "github.com/calypr/turbine/apigen/server/wes"
-	wes "github.com/calypr/turbine/server"
-
 	"github.com/spf13/cobra"
+	yaml "sigs.k8s.io/yaml"
+
+	generated_wes "github.com/calypr/turbine/apigen/server/wes"
+	"github.com/calypr/turbine/config"
+	wes "github.com/calypr/turbine/server"
 )
 
 var Port = 9080
 
+var configPath string
+
+// loadConfig loads the turbine config from configPath using a YAML parser.
+// When configPath is empty (or the env var TURBINE_CONFIG is unset), an empty
+// config is returned so the server starts with no engines registered.
+func loadConfig(configPath string) (config.Config, error) {
+	var cfg config.Config
+
+	path := configPath
+	if path == "" {
+		path = os.Getenv("TURBINE_CONFIG")
+	}
+	if path == "" {
+		return cfg, nil
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return cfg, fmt.Errorf("read config file: %w", err)
+	}
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return cfg, fmt.Errorf("parse config file: %w", err)
+	}
+	return cfg, nil
+}
+
 var Cmd = &cobra.Command{
 	Use:     "serve",
 	Aliases: []string{"run"},
-	Short:   "Starts the DRS Object API server",
+	Short:   "Starts the WES API server",
 	Run: func(cmd *cobra.Command, args []string) {
 		logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		slog.SetDefault(logger)
@@ -34,13 +62,19 @@ var Cmd = &cobra.Command{
 			os.Exit(1)
 		}
 
+		// Load config (if provided) and register the configured engines.
+		cfg, err := loadConfig(configPath)
+		if err != nil {
+			fatal("failed to load config", "err", err)
+		}
+
 		// Build Fiber runtime and middleware pipeline.
 		app := fiber.New(fiber.Config{
 			ReadTimeout:    30 * time.Second,
 			WriteTimeout:   120 * time.Second,
 			IdleTimeout:    120 * time.Second,
 			ReadBufferSize: 64 * 1024,
-			AppName:        "Turbine DRS Server",
+			AppName:        "Turbine WES Server",
 		})
 		app.Use(recover.New())
 
@@ -48,6 +82,7 @@ var Cmd = &cobra.Command{
 		// Fiber's adaptor preserves the generated request/response semantics while
 		// keeping Fiber as the process's HTTP server.
 		wesSrv := wes.NewWESServer()
+		wesSrv.SetupRunners(cfg)
 		handler := generated_wes.NewStrictHandler(wesSrv, nil)
 		wesHandler := generated_wes.HandlerWithOptions(handler, generated_wes.StdHTTPServerOptions{
 			BaseURL: "/ga4gh/wes/v1",
@@ -85,4 +120,8 @@ var Cmd = &cobra.Command{
 		logger.Info("server shutdown complete")
 
 	},
+}
+
+func init() {
+	Cmd.Flags().StringVar(&configPath, "config", "", "Path to a YAML config file (e.g. engines). Falls back to $TURBINE_CONFIG; empty means no engines registered.")
 }

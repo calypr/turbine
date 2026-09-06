@@ -11,6 +11,7 @@ import (
 
 	client_wes "github.com/calypr/turbine/apigen/client/wes"
 	generated_wes "github.com/calypr/turbine/apigen/server/wes"
+	"github.com/calypr/turbine/config"
 	"github.com/calypr/turbine/internal/wesclient"
 )
 
@@ -265,4 +266,60 @@ func TestClientRoundTripSubmitAndList(t *testing.T) {
 	if list.Runs == nil || len(*list.Runs) != 1 {
 		t.Fatalf("list returned %v runs, want 1", list.Runs)
 	}
+}
+
+func TestServiceInfoReflectsConfiguredEngines(t *testing.T) {
+	t.Parallel()
+
+	cfg := config.Config{Engines: map[string]config.EngineConfig{
+		"nextflow": {Version: "24.10"},
+		"galaxy":   {}, // no version -> should default to "latest"
+	}}
+
+	server := NewWESServer()
+	server.SetupRunners(cfg)
+
+	handler := generated_wes.HandlerWithOptions(
+		generated_wes.NewStrictHandler(server, nil),
+		generated_wes.StdHTTPServerOptions{BaseURL: "/ga4gh/wes/v1"},
+	)
+
+	infoReq := httptest.NewRequest(http.MethodGet, "/ga4gh/wes/v1/service-info", nil)
+	infoResp := httptest.NewRecorder()
+	handler.ServeHTTP(infoResp, infoReq)
+	if infoResp.Code != http.StatusOK {
+		t.Fatalf("service-info status = %d, want %d: %s", infoResp.Code, http.StatusOK, infoResp.Body.String())
+	}
+
+	var out client_wes.ServiceInfo
+	if err := json.NewDecoder(infoResp.Body).Decode(&out); err != nil {
+		t.Fatalf("decode service-info: %v", err)
+	}
+
+	if got := engineVersions(out.WorkflowEngineVersions, "nextflow"); !contains(got, "24.10") {
+		t.Fatalf("nextflow versions = %v, want to contain 24.10", got)
+	}
+	if got := engineVersions(out.WorkflowEngineVersions, "galaxy"); !contains(got, "latest") {
+		t.Fatalf("galaxy versions = %v, want to contain latest", got)
+	}
+	if _, ok := out.WorkflowEngineVersions["cromwell"]; ok {
+		t.Fatal("service-info still reports cromwell, want only configured engines")
+	}
+}
+
+func engineVersions(versions map[string]client_wes.WorkflowEngineVersion, engine string) []string {
+	v, ok := versions[engine]
+	if !ok || v.WorkflowEngineVersion == nil {
+		return nil
+	}
+	return *v.WorkflowEngineVersion
+}
+
+func contains(list []string, want string) bool {
+	for _, v := range list {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }

@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/calypr/turbine/cmd/engines"
 	"github.com/calypr/turbine/cmd/list"
 	"github.com/calypr/turbine/cmd/server"
 	"github.com/calypr/turbine/cmd/submit"
@@ -33,4 +34,5 @@ func init() {
 	RootCmd.AddCommand(server.Cmd)
 	RootCmd.AddCommand(submit.Cmd)
 	RootCmd.AddCommand(list.Cmd)
+	RootCmd.AddCommand(engines.Cmd)
 }

@@ -1,0 +1,13 @@
+
+server: http://localhost:8080
+
+engines:
+  nextflow:
+    nextflow:
+      image: nextflow/nextflow:latest
+  sprocket:
+    sprocket:
+      image: sprocket/sprocket:latest
+  snakemake:
+    snakemake:
+      image: snakemake/snakemake:latest

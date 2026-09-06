@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	generated_wes "github.com/calypr/turbine/apigen/server/wes"
+	"github.com/calypr/turbine/runner"
 )
 
 // WESServer is the in-memory implementation of the WES server interface.
@@ -19,6 +20,8 @@ type WESServer struct {
 	tasks    map[string][]generated_wes.TaskLog
 	requests map[string]*generated_wes.RunRequest
 	nextID   int
+
+	engines map[string]runner.Runner
 }
 
 // NewWESServer creates a new WESServer instance.
@@ -27,6 +30,7 @@ func NewWESServer() *WESServer {
 		runs:     make(map[string]*generated_wes.RunStatus),
 		tasks:    make(map[string][]generated_wes.TaskLog),
 		requests: make(map[string]*generated_wes.RunRequest),
+		engines:  make(map[string]runner.Runner),
 		nextID:   1,
 	}
 }
@@ -230,12 +234,21 @@ func (s *WESServer) GetTask(ctx context.Context, req generated_wes.GetTaskReques
 }
 
 func (s *WESServer) GetServiceInfo(ctx context.Context, req generated_wes.GetServiceInfoRequestObject) (generated_wes.GetServiceInfoResponseObject, error) {
+	s.mu.RLock()
+	workflowEngineVersions := make(map[string]generated_wes.WorkflowEngineVersion, len(s.engines))
+	for name, r := range s.engines {
+		workflowEngineVersions[name] = generated_wes.WorkflowEngineVersion{
+			WorkflowEngineVersion: &[]string{r.Version()},
+		}
+	}
+	s.mu.RUnlock()
+
 	info := generated_wes.ServiceInfo{
 		AuthInstructionsUrl:             "",
 		DefaultWorkflowEngineParameters: []generated_wes.DefaultWorkflowEngineParameter{},
 		Id:                              "org.ga4gh.turbine",
 		Name:                            "Turbine Workflow Execution Service",
-		SupportedFilesystemProtocols:    []string{"file", "http", "https"},
+		SupportedFilesystemProtocols:    []string{"http", "https", "drs", "s3"},
 		SupportedWesVersions:            []string{"1.1.0"},
 		SystemStateCounts:               map[string]int64{},
 		Tags:                            map[string]string{},
@@ -244,10 +257,8 @@ func (s *WESServer) GetServiceInfo(ctx context.Context, req generated_wes.GetSer
 			Artifact: "wes",
 			Version:  "1.1.0",
 		},
-		Version: "dev",
-		WorkflowEngineVersions: map[string]generated_wes.WorkflowEngineVersion{
-			"cromwell": {WorkflowEngineVersion: ptrStrings([]string{"latest"})},
-		},
+		Version:                "dev",
+		WorkflowEngineVersions: workflowEngineVersions,
 		WorkflowTypeVersions: map[string]generated_wes.WorkflowTypeVersion{
 			"CWL": {WorkflowTypeVersion: ptrStrings([]string{"v1.2"})},
 			"WDL": {WorkflowTypeVersion: ptrStrings([]string{"1.1"})},
