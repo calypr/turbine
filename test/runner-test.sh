@@ -50,7 +50,9 @@
 #   FUNNEL_GET           (native mode) fetch|build
 #   FUNNEL_VERSION       (native mode) release tag to fetch
 #   RUNNER_IMAGE         the runner image to execute (set by the wrapper)
-#   RUNNER_TEST_WORKSPACE  test workspace dir (default ${TMPDIR:-/tmp}/turbine-runner-test)
+#   RUNNER_TEST_WORKSPACE  per-run scratch dir (default <repo>/.runner-test)
+#   FUNNEL_WORKDIR       Funnel install dir (default <repo>/.funnel); the binary is
+#                        fetched ONCE here and reused across runs (no re-download)
 #   RUNNER_USER          uid:gid to run the runner as (default: the host user)
 #   TEST_NET             test docker network name (default turbine-runner-test)
 # =============================================================================
@@ -58,7 +60,14 @@ set -euo pipefail
 
 # --- shared framework locations (this file lives in <repo>/test) ------------
 # The native Funnel binary is managed by the sibling funnel.sh / `make funnel`.
-FUNNEL_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/funnel.sh"
+FRAMEWORK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Repo root = one level up from <repo>/test. Deriving the install location from
+# the script's own position (not $PWD / $TMPDIR) keeps it consistent no matter
+# where the test is launched from, so the Funnel binary is fetched ONCE into a
+# stable <repo>/.funnel dir and reused — instead of being re-downloaded into a
+# throwaway tmp dir every run.
+REPO_ROOT="$(cd "${FRAMEWORK_DIR}/.." && pwd)"
+FUNNEL_SCRIPT="${FRAMEWORK_DIR}/funnel.sh"
 RUNNER_NAME="${RUNNER_NAME:-runner}"
 
 # --- runner-agnostic defaults ----------------------------------------------
@@ -69,13 +78,18 @@ RUNNER_NAME="${RUNNER_NAME:-runner}"
 FUNNEL_MODE="${FUNNEL_MODE:-native}"
 FUNNEL_IMAGE="${FUNNEL_IMAGE:-quay.io/ohsu-comp-bio/funnel:latest}"
 # Where the native Funnel binary lives (managed by funnel.sh / `make funnel`).
-FUNNEL_WORKDIR="${FUNNEL_WORKDIR:-${TMPDIR:-/tmp}/turbine-funnel}"
+# Default: a consistent, gitignored subdir of the repo (<repo>/.funnel) so the
+# binary is downloaded once and reused across runs (override with FUNNEL_WORKDIR).
+FUNNEL_WORKDIR="${FUNNEL_WORKDIR:-${REPO_ROOT}/.funnel}"
 FUNNEL_BIN="${FUNNEL_BIN:-${FUNNEL_WORKDIR}/bin/funnel}"
 FUNNEL_GET="${FUNNEL_GET:-fetch}"
 FUNNEL_VERSION="${FUNNEL_VERSION:-v0.11.14}"
 FUNNEL_PID=""
 
-RUNNER_TEST_WORKSPACE="${RUNNER_TEST_WORKSPACE:-${TMPDIR:-/tmp}/turbine-runner-test}"
+# Per-run scratch dir (work/out dirs + the funnel config/log). Default is the
+# same consistent gitignored subdir base (<repo>/.runner-test); a fresh run.*
+# subdir is created inside it each run and removed by the *-clean targets.
+RUNNER_TEST_WORKSPACE="${RUNNER_TEST_WORKSPACE:-${REPO_ROOT}/.runner-test}"
 TEST_NET="${TEST_NET:-turbine-runner-test}"
 # Run the runner container as the HOST user so anything it drops on the shared
 # bind-mount (its work dir, outputs) is owned by the same uid that runs the

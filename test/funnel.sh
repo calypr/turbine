@@ -24,7 +24,9 @@
 #
 # Environment overrides:
 #   FUNNEL_VERSION     Release tag to fetch (default v0.11.14).
-#   FUNNEL_WORKDIR     Working directory (default ${TMPDIR:-/tmp}/turbine-funnel).
+#   FUNNEL_WORKDIR     Working directory (default <repo>/.funnel, derived from this
+#                      script's repo root — a stable, gitignored subdir so the
+#                      binary is fetched once and reused rather than re-downloaded).
 #   FUNNEL_BIN         Path to the funnel binary (default ${FUNNEL_WORKDIR}/bin/funnel).
 #   FUNNEL_GET         Where to get the binary: fetch|build (default fetch).
 #   FUNNEL_HOST        Address the server binds to (default 127.0.0.1).
@@ -35,8 +37,13 @@
 # =============================================================================
 set -euo pipefail
 
+# Default install dir: a consistent, gitignored subdir of the repo (<repo>/.funnel).
+# This script lives in <repo>/test, so the repo root is one level up. Using a
+# stable location (not $TMPDIR) means the Funnel binary is downloaded ONCE and
+# reused across runs instead of being re-fetched into a throwaway tmp dir.
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FUNNEL_VERSION="${FUNNEL_VERSION:-v0.11.14}"
-FUNNEL_WORKDIR="${FUNNEL_WORKDIR:-${TMPDIR:-/tmp}/turbine-funnel}"
+FUNNEL_WORKDIR="${FUNNEL_WORKDIR:-${REPO_ROOT}/.funnel}"
 FUNNEL_BIN="${FUNNEL_BIN:-${FUNNEL_WORKDIR}/bin/funnel}"
 FUNNEL_GET="${FUNNEL_GET:-fetch}"
 FUNNEL_REPO="https://github.com/calypr/funnel"
