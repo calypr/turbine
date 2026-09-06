@@ -354,6 +354,50 @@ runner-nextflow-clean:
 	echo "Cleaned runner image, test workspace, and any test containers/network"
 
 # =============================================================================
+# Echo runner
+#
+# A trivial, dependency-free runner for client/API testing. It does NOT run a
+# workflow engine or talk to a TES/Funnel backend: it simply echoes back the
+# inputs it was handed (workflow type, engine, params, tags) to its output dir
+# and exits. It is the reference "no-op executor" for exercising the request
+# submission / status polling / output retrieval plumbing. See
+# runners/echo/README.md for the full environment contract.
+# =============================================================================
+RUNNER_ECHO_DIR ?= runners/echo
+RUNNER_ECHO_IMAGE ?= quay.io/calypr/turbine-echo
+RUNNER_ECHO_TAG ?= local
+RUNNER_ECHO_BASE ?= alpine:3.20
+
+.PHONY: runner-echo
+runner-echo:
+	@set -euo pipefail; \
+	if ! command -v docker >/dev/null 2>&1; then \
+	  echo "ERROR: docker is required for 'make runner-echo'."; \
+	  exit 1; \
+	fi; \
+	echo "Building echo runner image $(RUNNER_ECHO_IMAGE):$(RUNNER_ECHO_TAG) (base $(RUNNER_ECHO_BASE))..."; \
+	docker build \
+	   --build-arg BASE_IMAGE="$(RUNNER_ECHO_BASE)" \
+	   -t "$(RUNNER_ECHO_IMAGE):$(RUNNER_ECHO_TAG)" \
+	   "$(RUNNER_ECHO_DIR)"; \
+	echo "Built $(RUNNER_ECHO_IMAGE):$(RUNNER_ECHO_TAG)"
+
+.PHONY: runner-echo-local
+runner-echo-local:
+	@set -euo pipefail; \
+	echo "Running echo runner end-to-end (direct docker run, no Funnel)..."; \
+	RUNNER_IMAGE="$(RUNNER_ECHO_IMAGE):$(RUNNER_ECHO_TAG)" \
+	bash "$(RUNNER_ECHO_DIR)/local-test.sh"
+
+.PHONY: runner-echo-clean
+runner-echo-clean:
+	@set -euo pipefail; \
+	echo "Cleaning echo runner artifacts..."; \
+	docker image rm "$(RUNNER_ECHO_IMAGE):$(RUNNER_ECHO_TAG)" >/dev/null 2>&1 || true; \
+	rm -rf "$(RUNNER_TEST_WORKSPACE)"; \
+	echo "Cleaned echo runner image and test workspace"
+
+# =============================================================================
 # Funnel (native, non-docker)
 #
 # Fetch or build a Funnel TES server and run it NATIVELY (as a host process)
