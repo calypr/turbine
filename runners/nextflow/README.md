@@ -103,10 +103,15 @@ nextflow run "$WORKFLOW_URL" \
 
 ## Local end-to-end test
 
-`make runner-nextflow-local` builds the image (if needed), starts a local
-Funnel server, runs the included smoke pipeline
-([`test/main.nf`](test/main.nf)) through the TES executor, and asserts that the
-outputs and `trace.txt` land in the output directory.
+`make runner-nextflow-local` starts a local Funnel server, runs the included
+smoke pipeline ([`test/main.nf`](test/main.nf)) through the TES executor, and
+asserts the outputs. It is a **thin, Nextflow-specific wrapper**
+([`local-test.sh`](local-test.sh)) over a shared, runner-agnostic harness in
+[`test/runner-test.sh`](../../test/runner-test.sh) — the same "run a runner
+against a local Funnel TES server" core every workflow runner reuses. The
+wrapper only defines the Nextflow contract (the `nf-ga4gh` env, the workflow
+mount, and the result assertion) and then `source`s the harness. The next
+runner just needs its own small contract file.
 
 ```bash
 make runner-nextflow            # build once
@@ -116,6 +121,18 @@ make runner-nextflow-clean      # remove image, test workspace, and test contain
 
 Requires a running Docker daemon and the `quay.io/nextflow/bash` image
 (pulled by Funnel at run time).
+
+> **Where the outputs land (TES executor):** under `nf-ga4gh`, emitted files are
+> surfaced in the **shared TES task work dir** (the identity-mounted work dir),
+> not gathered into a Nextflow `--outdir` — that is the GA4GH TES output model
+> (the client reads outputs back from the task). The assertion therefore looks
+> in the shared work dir first, then the out dir.
+>
+> **Host-user run:** the harness runs the runner container as the host user
+> (`RUNNER_USER`, default `$(id -u):$(id -g)`) so the native Funnel process can
+> write task results back into the shared work dir. The runner image ships its
+> Nextflow home + default dirs world-writable so it can run as any uid
+> (see the `Dockerfile`).
 
 ## For the Turbine WES→TES bridge
 

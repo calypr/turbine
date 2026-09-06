@@ -34,6 +34,16 @@ RUN chmod +x /usr/local/bin/turbine-nextflow-entrypoint \
 # and needs no network at run time.
 RUN nextflow plugin install "nf-ga4gh@${NF_GA4GH_VERSION}"
 
+# The base image ships its framework (NXF_HOME, /.nextflow) root-owned and
+# root-only (the one-jar is mode 0600), so the image only works as root. Nextflow
+# also writes runtime state (history.lock, cache, .nextflow.log) into NXF_HOME
+# and, relative to the working dir, a local .nextflow/. So make the Nextflow
+# home AND the default working dir world-read and world-write. This lets the
+# runner run as an arbitrary host uid (the local test harness runs the runner as
+# the host user so that a native Funnel process can write task results back into
+# the shared work dir).
+RUN mkdir -p /nf-run && chmod -R a+rwX /.nextflow /nf-run /nf-work /nf-out
+
 # Shared work directory and pipeline output directory. Both are expected to be
 # bind-mounted to a host location that the TES/Funnel worker can also reach
 # (Nextflow must read step outputs back from the shared work directory).

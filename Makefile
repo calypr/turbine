@@ -340,7 +340,7 @@ runner-nextflow-local:
 	echo "Running Nextflow runner end-to-end against a local Funnel TES server..."; \
 	RUNNER_IMAGE="$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" \
 	FUNNEL_IMAGE="$(FUNNEL_IMAGE)" \
-	TEST_WORKSPACE="$(RUNNER_TEST_WORKSPACE)" \
+	RUNNER_TEST_WORKSPACE="$(RUNNER_TEST_WORKSPACE)" \
 	bash "$(RUNNER_NF_DIR)/local-test.sh"
 
 .PHONY: runner-nextflow-clean
@@ -349,18 +349,19 @@ runner-nextflow-clean:
 	echo "Cleaning Nextflow runner artifacts..."; \
 	docker image rm "$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" >/dev/null 2>&1 || true; \
 	rm -rf "$(RUNNER_TEST_WORKSPACE)"; \
-	docker rm -f turbine-funnel-test turbine-runner-test >/dev/null 2>&1 || true; \
-	docker network rm turbine-nf-test >/dev/null 2>&1 || true; \
+	docker rm -f turbine-funnel-test turbine-runner-nextflow-test >/dev/null 2>&1 || true; \
+	docker network rm turbine-runner-test >/dev/null 2>&1 || true; \
 	echo "Cleaned runner image, test workspace, and any test containers/network"
 
 # =============================================================================
 # Funnel (native, non-docker)
 #
-# Fetch or build a Funnel TES server and run it NATIVELY (as a host process)
-# so local testing of task deployment does not require docker-in-docker. Funnel
-# is a Go program (module github.com/ohsu-comp-bio/funnel); its "local" compute
-# driver still shells out to the host `docker` CLI to run step containers, which
-# is normal host docker — not di-d.
+# SHARED funnel launching framework, centralized in ./test so every workflow
+# runner can use it. Fetch or build a Funnel TES server and run it NATIVELY
+# (as a host process) so local testing of task deployment does not require
+# docker-in-docker. Funnel is a Go program (module github.com/ohsu-comp-bio/funnel);
+# its "local" compute driver still shells out to the host `docker` CLI to run
+# step containers, which is normal host docker — not di-d.
 #
 #   make funnel            # ensure a funnel binary is available (default: fetch)
 #   make funnel-fetch      # download a Funnel release binary
@@ -368,6 +369,9 @@ runner-nextflow-clean:
 #   make funnel-run        # start Funnel natively in the foreground
 #   make funnel-clean      # remove the Funnel working directory
 # =============================================================================
+# Shared test tooling directory (centralized funnel launching framework).
+TEST_DIR ?= test
+FUNNEL_SCRIPT ?= $(TEST_DIR)/funnel.sh
 FUNNEL_VERSION ?= v0.11.14
 FUNNEL_WORKDIR ?= $(PWD)/.funnel
 FUNNEL_BIN ?= $(FUNNEL_WORKDIR)/bin/funnel
@@ -379,33 +383,33 @@ FUNNEL_ALLOWED_DIRS ?= $(FUNNEL_WORKDIR)
 
 .PHONY: funnel
 funnel:
-	@bash "$(RUNNER_NF_DIR)/funnel.sh" ensure
+	@bash "$(FUNNEL_SCRIPT)" ensure
 
 .PHONY: funnel-fetch
 funnel-fetch:
 	@FUNNEL_VERSION="$(FUNNEL_VERSION)" \
 	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	bash "$(RUNNER_NF_DIR)/funnel.sh" fetch
+	bash "$(FUNNEL_SCRIPT)" fetch
 
 .PHONY: funnel-build
 funnel-build:
 	@FUNNEL_VERSION="$(FUNNEL_VERSION)" \
 	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	bash "$(RUNNER_NF_DIR)/funnel.sh" build
+	bash "$(FUNNEL_SCRIPT)" build
 
 .PHONY: funnel-run
 funnel-run:
 	@FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
 	FUNNEL_HOST="$(FUNNEL_HOST)" FUNNEL_HTTP_PORT="$(FUNNEL_HTTP_PORT)" \
 	FUNNEL_RPC_PORT="$(FUNNEL_RPC_PORT)" FUNNEL_ALLOWED_DIRS="$(FUNNEL_ALLOWED_DIRS)" \
-	bash "$(RUNNER_NF_DIR)/funnel.sh" run
+	bash "$(FUNNEL_SCRIPT)" run
 
 .PHONY: funnel-version
 funnel-version:
 	@FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	bash "$(RUNNER_NF_DIR)/funnel.sh" version
+	bash "$(FUNNEL_SCRIPT)" version
 
 .PHONY: funnel-clean
 funnel-clean:
 	@FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" \
-	bash "$(RUNNER_NF_DIR)/funnel.sh" clean
+	bash "$(FUNNEL_SCRIPT)" clean
