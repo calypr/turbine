@@ -13,7 +13,7 @@ three commands:
 The HTTP surface is generated from the canonical GA4GH OpenAPI spec with
 oapi-codegen; the business logic is a small in-memory store
 (`server/wes_server.go`). There is no persistence or external I/O yet — a
-database-backed store is on the roadmap (see below).
+database-backed store is on the roadmap (see [Develop.md](Develop.md)).
 
 Turbine is intended to be a **multi-engine WES front-end**: it dispatches runs
 to a family of pluggable workflow runners (Nextflow today; Snakemake, Sprocket,
@@ -131,35 +131,8 @@ Each runner lives under `runners/<engine>/` with its own Dockerfile, entrypoint,
 and README describing its environment contract and the `tesTask` JSON Turbine
 must emit to launch it.
 
-## Roadmap
+## Developer guide
 
-The server is built to front **multiple workflow engines** at once. Active work
-items:
-
-- **Multi-engine server** — serve several workflow engines concurrently, routing
-  each run to the right runner.
-- **New runners** (each under `runners/<engine>/`):
-  - [Snakemake](https://snakemake.github.io/) — a Snakemake runner.
-  - [Sprocket](https://github.com/stjude-rust-labs/sprocket) — a Sprocket runner.
-  - **Cromwell** — a **proxy** runner that forwards runs to the Cromwell API.
-  - **Galaxy** — a **proxy** runner that forwards runs to the Galaxy API.
-- **Config system** — a configuration file format for declaring the set of
-  workflow engines the server offers (runner image, engine name/version,
-  endpoint, credentials, etc.).
-- **Database interface** — an abstract storage layer persisting requests and job
-  history (replacing/augmenting the in-memory store).
-- **Postgres backend** — a Postgres implementation of that database interface.
-
-## Project layout
-
-```
-main.go                    entrypoint → cmd.RootCmd.Execute()
-cmd/                       Cobra CLI (root + serve/submit/list)
-server/wes_server.go       in-memory WES business logic
-runners/                   workflow runner images (nextflow, ...)
-apigen/                    generated OpenAPI bindings (do not hand-edit)
-internal/wesclient         thin wrapper over the generated client
-ga4gh/workflow-execution-service-schemas/   GA4GH schemas git submodule (spec source)
-```
-
-See [AGENTS.md](AGENTS.md) for the agent-oriented guide and task outline.
+See [Develop.md](Develop.md) for the codebase overview (project layout), the
+outstanding development tasks / roadmap, and how to run the funnel/s2 test
+framework. [AGENTS.md](AGENTS.md) is a short pointer to it.
