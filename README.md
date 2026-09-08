@@ -133,6 +133,6 @@ must emit to launch it.
 
 ## Developer guide
 
-See [Develop.md](Develop.md) for the codebase overview (project layout), the
+See [Develop.md](DEVELOP.md) for the codebase overview (project layout), the
 outstanding development tasks / roadmap, and how to run the funnel/s2 test
 framework. [AGENTS.md](AGENTS.md) is a short pointer to it.
