@@ -337,6 +337,7 @@ runner-nextflow:
 runner-nextflow-local:
 	@set -euo pipefail; \
 	echo "Running Nextflow runner end-to-end against a local Funnel TES server..."; \
+	$(S3_ENV) \
 	RUNNER_IMAGE="$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" \
 	RUNNER_TEST_WORKSPACE="$(RUNNER_TEST_WORKSPACE)" \
 	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
@@ -409,8 +410,18 @@ runner-echo-clean:
 #   make funnel            # ensure a funnel binary is available (default: fetch)
 #   make funnel-fetch      # download a Funnel release binary
 #   make funnel-build      # build Funnel from source with Go
-#   make funnel-run        # start Funnel natively in the foreground
-#   make funnel-clean      # remove the Funnel working directory
+#   make funnel-run        # start Funnel natively in the foreground (with local S3)
+#   make funnel-clean      # stop local S2 and remove the working directories
+#
+# Local S3 (S2) backend — Funnel is connected to a local S3-compatible server
+# (S2) by default so runners' `s3://` inputs/outputs work in local testing. Set
+# S3_ENABLED=0 to run a pure local-storage Funnel. S2 is built from source at
+# the kellrott/s2 fork (upstream PR mojatter/s2#204 fixes minio-go SigV4 writes).
+#   make s2                 # ensure an s2-server binary is available
+#   make s2-ensure          # build s2-server from source (or use S2_BUILD)
+#   make s2-run             # start s2-server in the foreground
+#   make s2-status          # report whether the S2 S3 API port is up
+#   make s2-clean           # stop a running instance and remove the working dir
 # =============================================================================
 # Shared test tooling directory (centralized funnel launching framework).
 TEST_DIR ?= test
@@ -423,6 +434,32 @@ FUNNEL_HOST ?= 127.0.0.1
 FUNNEL_HTTP_PORT ?= 8000
 FUNNEL_RPC_PORT ?= 9090
 FUNNEL_ALLOWED_DIRS ?= $(FUNNEL_WORKDIR)
+
+# --- local S3 (S2) backend ---
+S3_ENABLED ?= 1
+S2_SCRIPT ?= $(TEST_DIR)/s2.sh
+S2_WORKDIR ?= $(PWD)/.s2
+S2_BIN ?= $(S2_WORKDIR)/bin/s2-server
+S2_PORT ?= 9000
+S2_USER ?= s2user
+S2_PASSWORD ?= s2pass
+S2_BUCKET ?= funnel
+S2_ROOT ?= $(S2_WORKDIR)/data
+S2_REPO ?= https://github.com/kellrott/s2
+# Pinned to the kellrott/s2 fork head that contains the minio-go SigV4 fix
+# (upstream PR mojatter/s2#204). Override S2_REPO / S2_COMMIT to build other.
+S2_COMMIT ?= 5be530006e81201bb6bbebe5fccf5aa5ddb65ddf
+S2_SRC ?= $(S2_WORKDIR)/src
+S2_BUILD ?=
+S3_ENDPOINT_HOST ?= 127.0.0.1
+
+# Pass the full S3/S2 environment to funnel.sh so it and its s2.sh subprocess
+# agree on where the local S3 backend lives.
+S3_ENV := S3_ENABLED="$(S3_ENABLED)" S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" \
+	S2_PORT="$(S2_PORT)" S2_USER="$(S2_USER)" S2_PASSWORD="$(S2_PASSWORD)" \
+	S2_BUCKET="$(S2_BUCKET)" S2_ROOT="$(S2_ROOT)" S2_REPO="$(S2_REPO)" \
+	S2_COMMIT="$(S2_COMMIT)" S2_SRC="$(S2_SRC)" S2_BUILD="$(S2_BUILD)" \
+	S3_ENDPOINT_HOST="$(S3_ENDPOINT_HOST)"
 
 .PHONY: funnel
 funnel:
@@ -442,7 +479,8 @@ funnel-build:
 
 .PHONY: funnel-run
 funnel-run:
-	@FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
+	@$(S3_ENV) \
+	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
 	FUNNEL_HOST="$(FUNNEL_HOST)" FUNNEL_HTTP_PORT="$(FUNNEL_HTTP_PORT)" \
 	FUNNEL_RPC_PORT="$(FUNNEL_RPC_PORT)" FUNNEL_ALLOWED_DIRS="$(FUNNEL_ALLOWED_DIRS)" \
 	bash "$(FUNNEL_SCRIPT)" run
@@ -454,5 +492,52 @@ funnel-version:
 
 .PHONY: funnel-clean
 funnel-clean:
-	@FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" \
+	@$(S3_ENV) \
+	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" \
 	bash "$(FUNNEL_SCRIPT)" clean
+
+# =============================================================================
+# S2 — local S3-compatible server (standalone lifecycle)
+#
+# Managed by test/s2.sh. Build from source at a pinned commit (the kellrott/s2
+# fork carrying the minio-go SigV4 fix) or point S2_BUILD at a prebuilt binary.
+# =============================================================================
+.PHONY: s2
+s2: s2-ensure
+
+.PHONY: s2-ensure
+s2-ensure:
+	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" S2_REPO="$(S2_REPO)" \
+	S2_COMMIT="$(S2_COMMIT)" S2_SRC="$(S2_SRC)" S2_BUILD="$(S2_BUILD)" \
+	bash "$(S2_SCRIPT)" ensure
+
+.PHONY: s2-run
+s2-run:
+	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" S2_PORT="$(S2_PORT)" \
+	S2_USER="$(S2_USER)" S2_PASSWORD="$(S2_PASSWORD)" S2_BUCKET="$(S2_BUCKET)" \
+	S2_ROOT="$(S2_ROOT)" S2_REPO="$(S2_REPO)" S2_COMMIT="$(S2_COMMIT)" \
+	S2_SRC="$(S2_SRC)" S2_BUILD="$(S2_BUILD)" \
+	bash "$(S2_SCRIPT)" run
+
+.PHONY: s2-start
+s2-start:
+	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" S2_PORT="$(S2_PORT)" \
+	S2_USER="$(S2_USER)" S2_PASSWORD="$(S2_PASSWORD)" S2_BUCKET="$(S2_BUCKET)" \
+	S2_ROOT="$(S2_ROOT)" S2_REPO="$(S2_REPO)" S2_COMMIT="$(S2_COMMIT)" \
+	S2_SRC="$(S2_SRC)" S2_BUILD="$(S2_BUILD)" \
+	bash "$(S2_SCRIPT)" start
+
+.PHONY: s2-stop
+s2-stop:
+	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" \
+	bash "$(S2_SCRIPT)" stop
+
+.PHONY: s2-status
+s2-status:
+	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" S2_PORT="$(S2_PORT)" \
+	bash "$(S2_SCRIPT)" status
+
+.PHONY: s2-clean
+s2-clean:
+	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" \
+	bash "$(S2_SCRIPT)" clean

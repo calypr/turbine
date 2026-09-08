@@ -52,6 +52,11 @@
 #   FUNNEL_WORKDIR       Funnel install dir (default <repo>/.funnel); the binary is
 #                        fetched ONCE here and reused across runs (no re-download)
 #   RUNNER_USER          uid:gid to run the runner as (default: the host user)
+#   S3_ENABLED           Enable the local S3 (S2) backend for Funnel (default 1);
+#                        set 0 to run a pure local-storage harness.
+#   S2_PORT/S2_USER/S2_PASSWORD/S2_BUCKET/S2_REPO/S2_COMMIT
+#                        Local S3 (S2) server settings (default: kellrott/s2 pinned
+#                        to the minio-go SigV4 fix; see test/s2.sh).
 # =============================================================================
 set -euo pipefail
 
@@ -79,6 +84,40 @@ FUNNEL_BIN="${FUNNEL_BIN:-${FUNNEL_WORKDIR}/bin/funnel}"
 FUNNEL_GET="${FUNNEL_GET:-fetch}"
 FUNNEL_VERSION="${FUNNEL_VERSION:-v0.11.14}"
 FUNNEL_PID=""
+S2_STARTED=""   # set when THIS harness brings S2 up (so cleanup can stop it)
+
+# --- local S3 (S2) backend ---------------------------------------------------
+# The runner harness connects Funnel to a local S3 server (S2) by default so a
+# runner's `s3://` inputs/outputs can be exercised without real AWS. S2 is a
+# HOST process started alongside Funnel (managed by the sibling s2.sh). Crucially
+# only Funnel (the host process) talks S3: the runner container merely declares
+# `s3://` URLs in the TES tasks it submits, so the runner never needs to reach
+# S2 directly. Set S3_ENABLED=0 to run a pure local-storage harness as before.
+S3_ENABLED="${S3_ENABLED:-1}"
+S2_PORT="${S2_PORT:-9000}"
+S2_USER="${S2_USER:-s2user}"
+S2_PASSWORD="${S2_PASSWORD:-s2pass}"
+S2_BUCKET="${S2_BUCKET:-funnel}"
+S2_WORKDIR="${S2_WORKDIR:-${REPO_ROOT}/.s2}"
+S2_REPO="${S2_REPO:-https://github.com/kellrott/s2}"
+S2_COMMIT="${S2_COMMIT:-5be530006e81201bb6bbebe5fccf5aa5ddb65ddf}"
+S2_BIN="${S2_BIN:-${S2_WORKDIR}/bin/s2-server}"
+S2_ROOT="${S2_ROOT:-${S2_WORKDIR}/data}"
+S2_SRC="${S2_SRC:-${S2_WORKDIR}/src}"
+S2_BUILD="${S2_BUILD:-}"
+# Where Funnel (host) reaches S2: host loopback by default.
+S3_ENDPOINT_HOST="${S3_ENDPOINT_HOST:-127.0.0.1}"
+S2_SCRIPT="${S2_SCRIPT:-${FRAMEWORK_DIR}/s2.sh}"
+
+# Run the S2 lifecycle script as a subprocess with a fixed environment, so
+# start/stop/status calls always agree on where the instance lives.
+s2_run() {
+  S2_WORKDIR="${S2_WORKDIR}" S2_BIN="${S2_BIN}" S2_PORT="${S2_PORT}" \
+  S2_USER="${S2_USER}" S2_PASSWORD="${S2_PASSWORD}" S2_BUCKET="${S2_BUCKET}" \
+  S2_ROOT="${S2_ROOT}" S2_REPO="${S2_REPO}" S2_COMMIT="${S2_COMMIT}" \
+  S2_SRC="${S2_SRC}" S2_BUILD="${S2_BUILD}" \
+    bash "${S2_SCRIPT}" "$@"
+}
 
 # Per-run scratch dir (work/out dirs + the funnel config/log). Default is the
 # same consistent gitignored subdir base (<repo>/.runner-test); a fresh run.*
@@ -134,6 +173,11 @@ cleanup() {
   if [[ -n "${FUNNEL_PID}" ]]; then
     kill "${FUNNEL_PID}" >/dev/null 2>&1 || true
   fi
+  # Stop the local S2 instance if THIS harness brought it up (leave a
+  # user-managed instance running on the same port untouched).
+  if [[ -n "${S2_STARTED:-}" ]]; then
+    s2_run stop >/dev/null 2>&1 || true
+  fi
   # Best-effort: the work dir may hold files owned by the runner's uid that the
   # caller cannot remove; a leftover here does not affect a subsequent (isolated)
   # run.
@@ -173,8 +217,22 @@ fi
 command -v docker >/dev/null 2>&1 \
   || die "the host 'docker' CLI is required (Funnel's local driver uses it to run step containers)"
 
+# --- local S3 (S2): bring it up BEFORE Funnel (host process) -----------------
+# S2 must be reachable before Funnel serves any `s3://` task I/O. Start it only
+# if it isn't already running (reuse a pre-started instance on the same port).
+if [[ "${S3_ENABLED}" == "1" ]]; then
+  if ! s2_run status >/dev/null 2>&1; then
+    log "starting local S3 (S2) on :${S2_PORT} for Funnel's S3 backend"
+    s2_run start
+    S2_STARTED=1
+  else
+    log "reusing S2 already running on :${S2_PORT}"
+  fi
+fi
+
 mkdir -p "${SHARED_HOST}/funnel"
-cat > "${RUNNER_TEST_WORKSPACE}/funnel.config.yaml" <<YAML
+{
+cat <<YAML
 Database: boltdb
 Compute: local
 EventWriters: [log]
@@ -195,6 +253,26 @@ LocalStorage:
   AllowedDirs:
     - ${SHARED_HOST}
 YAML
+
+# --- local S3 (S2) backend ---------------------------------------------------
+# Funnel's AmazonS3 backend is enabled by default and claims `s3://` even with
+# empty creds, so it collides with our GenericS3 endpoint ("request supported by
+# multiple backends"). Disable it, then add a GenericS3 backend at local S2. Only
+# Funnel (host) talks S3; the runner merely declares s3:// URLs in TES tasks.
+if [[ "${S3_ENABLED}" == "1" ]]; then
+  cat <<YAML
+
+AmazonS3:
+  Disabled: true
+
+GenericS3:
+  - Disabled: false
+    Endpoint: "${S3_ENDPOINT_HOST}:${S2_PORT}"
+    Key: "${S2_USER}"
+    Secret: "${S2_PASSWORD}"
+YAML
+fi
+} > "${RUNNER_TEST_WORKSPACE}/funnel.config.yaml"
 
 log "starting Funnel (host process) on 127.0.0.1:8000"
 "${FUNNEL_BIN}" server run --config "${RUNNER_TEST_WORKSPACE}/funnel.config.yaml" \

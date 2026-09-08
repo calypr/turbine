@@ -11,6 +11,8 @@
 
 # Native Funnel install dir (make funnel / runner tests; holds the fetched binary)
 /.funnel/
+# Local S3 (S2) install dir (make s2 / funnel-run; holds the built s2-server + data)
+/.s2/
 
 # Go
 vendor/

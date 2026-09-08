@@ -35,6 +35,18 @@
 #   FUNNEL_RPC_PORT    RPC/gRPC port (default 9090).
 #   FUNNEL_ALLOWED_DIRS Whitespace-separated host dirs the server may access
 #                       (default ${FUNNEL_WORKDIR}).
+#
+# Local S3 (S2) backend — Funnel is connected to a local S3 server by default so
+# runners' `s3://` inputs/outputs work in local testing. Managed by the sibling
+# test/s2.sh. Set S3_ENABLED=0 to opt out and run a pure local-storage Funnel.
+#   S3_ENABLED         Enable the local S3 backend (default 1). 0 disables S3.
+#   S2_PORT            S2 S3 API port (default 9000).
+#   S2_USER            S2 access key (default "s2user").
+#   S2_PASSWORD        S2 secret key (default "s2pass").
+#   S2_BUCKET          S2 bucket (default "funnel").
+#   S2_WORKDIR         S2 install dir (default <repo>/.s2).
+#   S2_REPO / S2_COMMIT  S2 source to build (default: kellrott/s2 pinned to the
+#                        minio-go SigV4 fix, upstream PR mojatter/s2#204).
 # =============================================================================
 set -euo pipefail
 
@@ -51,6 +63,39 @@ FUNNEL_REPO="https://github.com/calypr/funnel"
 FUNNEL_HOST="${FUNNEL_HOST:-127.0.0.1}"
 FUNNEL_HTTP_PORT="${FUNNEL_HTTP_PORT:-8000}"
 FUNNEL_RPC_PORT="${FUNNEL_RPC_PORT:-9090}"
+
+# --- local S3 (S2) backend ---------------------------------------------------
+# Funnel is connected to a local S3 server by default so workflow runners'
+# `s3://` inputs/outputs work in local testing without a real AWS account. The
+# S2 server lifecycle (build/start/stop) lives in the sibling s2.sh and is
+# driven as a subprocess (see s2_run below). Set S3_ENABLED=0 to run a pure
+# local-storage Funnel (no S3) as before.
+S3_ENABLED="${S3_ENABLED:-1}"
+S2_PORT="${S2_PORT:-9000}"
+S2_USER="${S2_USER:-s2user}"
+S2_PASSWORD="${S2_PASSWORD:-s2pass}"
+S2_BUCKET="${S2_BUCKET:-funnel}"
+S2_WORKDIR="${S2_WORKDIR:-${REPO_ROOT}/.s2}"
+S2_REPO="${S2_REPO:-https://github.com/kellrott/s2}"
+S2_COMMIT="${S2_COMMIT:-5be530006e81201bb6bbebe5fccf5aa5ddb65ddf}"
+S2_BIN="${S2_BIN:-${S2_WORKDIR}/bin/s2-server}"
+S2_ROOT="${S2_ROOT:-${S2_WORKDIR}/data}"
+S2_BUILD="${S2_BUILD:-}"
+S2_SRC="${S2_SRC:-${S2_WORKDIR}/src}"
+# Point Funnel at S2 on the host loopback (Funnel is a host process in this flow).
+S3_ENDPOINT_HOST="${S3_ENDPOINT_HOST:-127.0.0.1}"
+S2_SCRIPT="${S2_SCRIPT:-$(dirname "${BASH_SOURCE[0]}")/s2.sh}"
+
+# Run the S2 lifecycle script as a subprocess (it is a self-contained tool, the
+# same way the Makefile drives this script). A fixed environment is passed so
+# the start/stop/status calls always agree on where the instance lives.
+s2_run() {
+  S2_WORKDIR="${S2_WORKDIR}" S2_BIN="${S2_BIN}" S2_PORT="${S2_PORT}" \
+  S2_USER="${S2_USER}" S2_PASSWORD="${S2_PASSWORD}" S2_BUCKET="${S2_BUCKET}" \
+  S2_ROOT="${S2_ROOT}" S2_REPO="${S2_REPO}" S2_COMMIT="${S2_COMMIT}" \
+  S2_SRC="${S2_SRC}" S2_BUILD="${S2_BUILD}" \
+    bash "${S2_SCRIPT}" "$@"
+}
 
 log() { printf '\033[1;34m[funnel]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[funnel] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -175,6 +220,24 @@ gen_config() {
     for d in ${allowed_dirs}; do
       echo "    - ${d}"
     done
+
+    # --- local S3 (S2) backend --------------------------------------------
+    # By default Funnel's AmazonS3 backend is ENABLED and (even with empty
+    # credentials) it claims `s3://` URLs, so it collides with our GenericS3
+    # endpoint ("request supported by multiple backends"). Disable it, then add
+    # a GenericS3 backend pointing at the local S2 server. Set S3_ENABLED=0 to
+    # skip this block entirely and run a pure local-storage Funnel.
+    if [[ "${S3_ENABLED}" == "1" ]]; then
+      echo
+      echo "AmazonS3:"
+      echo "  Disabled: true"
+      echo
+      echo "GenericS3:"
+      echo "  - Disabled: false"
+      echo "    Endpoint: \"${S3_ENDPOINT_HOST}:${S2_PORT}\""
+      echo "    Key: \"${S2_USER}\""
+      echo "    Secret: \"${S2_PASSWORD}\""
+    fi
   } > "${cfg}"
 }
 
@@ -188,13 +251,46 @@ cmd_run() {
   fi
   mkdir -p "${FUNNEL_WORKDIR}/data" "${FUNNEL_WORKDIR}/work"
   local cfg="${FUNNEL_WORKDIR}/funnel.config.yaml"
+
+  # --- local S3 (S2) backend: bring the server up before Funnel -------------
+  # S2 must be reachable before Funnel serves any `s3://` task I/O. We track
+  # whether THIS command started S2 so the teardown below only stops what we
+  # started (a pre-existing instance the user manages is left alone).
+  local s2_we_started=0
+  if [[ "${S3_ENABLED}" == "1" ]]; then
+    if ! s2_run status >/dev/null 2>&1; then
+      s2_run start
+      s2_we_started=1
+    else
+      log "S2 already running on :${S2_PORT}; reusing it"
+    fi
+  fi
+
   gen_config "${cfg}"
+
   log "starting Funnel NATIVELY (host process, not in docker) on ${FUNNEL_HOST}:${FUNNEL_HTTP_PORT}"
   log "  config:  ${cfg}"
   log "  workdir: ${FUNNEL_WORKDIR}/work"
+  if [[ "${S3_ENABLED}" == "1" ]]; then
+    log "  S3:      S2 backend on ${S3_ENDPOINT_HOST}:${S2_PORT} (bucket=${S2_BUCKET})"
+  fi
   log "  (local driver runs step containers via the host 'docker' CLI — no di-d)"
-  # exec so the funnel process replaces this shell and receives signals cleanly.
-  exec "${FUNNEL_BIN}" server run --config "${cfg}"
+
+  # Run Funnel as a (foreground) child and block on it. We can't `exec` here
+  # because a bash EXIT trap does not survive exec — we need to run teardown
+  # AFTER Funnel exits to stop the S2 instance we started. Running it as a child
+  # (and `wait`ing) gives us a reliable post-exit hook while still surfacing
+  # Funnel's output and exit code.
+  "${FUNNEL_BIN}" server run --config "${cfg}" &
+  local funnel_pid=$!
+  local rc=0
+  wait "${funnel_pid}" || rc=$?
+
+  # Stop the S2 instance only if THIS command brought it up.
+  if [[ "${s2_we_started}" == "1" ]]; then
+    s2_run stop || true
+  fi
+  return "${rc}"
 }
 
 cmd_status() {
@@ -239,6 +335,9 @@ cmd_version() {
 }
 
 cmd_clean() {
+  # Stop a locally-started S2 instance (if any) and remove its working dir too,
+  # so a full clean returns the repo to a pristine state.
+  s2_run clean >/dev/null 2>&1 || true
   log "removing Funnel working directory: ${FUNNEL_WORKDIR}"
   rm -rf "${FUNNEL_WORKDIR}"
 }
@@ -254,10 +353,12 @@ Subcommands:
   run      Start the Funnel server natively (foreground) with a generated local config.
   status   Show whether the Funnel server is running, and on which port.
   version  Print the version of the Funnel binary.
-  clean    Remove the working directory (binary, source, data, logs).
+  clean    Stop a local S2 instance and remove both working directories.
 
 Environment: FUNNEL_VERSION, FUNNEL_WORKDIR, FUNNEL_BIN, FUNNEL_GET (fetch|build),
              FUNNEL_HOST, FUNNEL_HTTP_PORT, FUNNEL_RPC_PORT, FUNNEL_ALLOWED_DIRS
+             S3_ENABLED (default 1), S2_PORT, S2_USER, S2_PASSWORD, S2_BUCKET,
+             S2_WORKDIR, S2_REPO, S2_COMMIT  (local S3 via S2, see test/s2.sh)
 USAGE
 }
 

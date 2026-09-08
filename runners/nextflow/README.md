@@ -122,6 +122,19 @@ make runner-nextflow-clean      # remove image, test workspace, and test contain
 Requires a running Docker daemon and the `quay.io/nextflow/bash` image
 (pulled by Funnel at run time).
 
+> **Local S3 (S2) backend:** the harness starts a local S3-compatible server
+> ([S2](https://github.com/mojatter/s2)) alongside Funnel by default so
+> runners' `s3://` inputs/outputs work in local testing without a real AWS
+> account. Funnel's `GenericS3` backend is pointed at S2 and its built-in
+> `AmazonS3` backend is disabled (otherwise the two `s3://` backends collide).
+> Only the host Funnel process talks to S3 — the runner merely declares `s3://`
+> URLs in the TES tasks it submits. S2 is built from source at the `kellrott/s2`
+> fork (upstream PR `mojatter/s2#204` fixes the minio-go SigV4 write path that
+> breaks the stock image). Set `S3_ENABLED=0` to run a pure local-storage
+> harness instead. Lifecycle is managed by [`test/s2.sh`](../../test/s2.sh)
+> (`make s2-ensure`, `s2-run`, `s2-status`, `s2-clean`); the full set of `S2_*`
+> / `S3_ENABLED` env overrides is documented there and in the Makefile.
+
 > **Where the outputs land (TES executor):** under `nf-ga4gh`, emitted files are
 > surfaced in the **shared TES task work dir** (the identity-mounted work dir),
 > not gathered into a Nextflow `--outdir` — that is the GA4GH TES output model
