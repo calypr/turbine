@@ -1,5 +1,9 @@
 package runner
 
+// This is a proxy runner for Galaxy workflows. It implements the [Runner] interface.
+// It will act as an intermediary between the Galaxy workflow engine and the Turbine system
+//
+
 import (
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"

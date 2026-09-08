@@ -316,7 +316,6 @@ RUNNER_NF_IMAGE ?= quay.io/calypr/turbine-nextflow
 RUNNER_NF_TAG ?= local
 RUNNER_NF_BASE ?= nextflow/nextflow
 RUNNER_NF_VERSION ?= 25.10.0
-FUNNEL_IMAGE ?= quay.io/ohsu-comp-bio/funnel:latest
 RUNNER_TEST_WORKSPACE ?= $(PWD)/.runner-test
 
 .PHONY: runner-nextflow
@@ -339,7 +338,6 @@ runner-nextflow-local:
 	@set -euo pipefail; \
 	echo "Running Nextflow runner end-to-end against a local Funnel TES server..."; \
 	RUNNER_IMAGE="$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" \
-	FUNNEL_IMAGE="$(FUNNEL_IMAGE)" \
 	RUNNER_TEST_WORKSPACE="$(RUNNER_TEST_WORKSPACE)" \
 	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
 	FUNNEL_GET="$(FUNNEL_GET)" FUNNEL_VERSION="$(FUNNEL_VERSION)" \
@@ -351,9 +349,8 @@ runner-nextflow-clean:
 	echo "Cleaning Nextflow runner artifacts..."; \
 	docker image rm "$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" >/dev/null 2>&1 || true; \
 	rm -rf "$(RUNNER_TEST_WORKSPACE)"; \
-	docker rm -f turbine-funnel-test turbine-runner-nextflow-test >/dev/null 2>&1 || true; \
-	docker network rm turbine-runner-test >/dev/null 2>&1 || true; \
-	echo "Cleaned runner image, test workspace, and any test containers/network"
+	docker rm -f turbine-runner-nextflow-test >/dev/null 2>&1 || true; \
+	echo "Cleaned runner image, test workspace, and any test container"
 
 # =============================================================================
 # Echo runner

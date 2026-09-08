@@ -45,16 +45,13 @@
 #   OUT_HOST             host path bound to the runner's output dir
 #
 # ENV OVERRIDES (all optional; see the "local end-to-end test" docs)
-#   FUNNEL_MODE          native|docker (default native)
-#   FUNNEL_IMAGE         (docker mode) Funnel image
-#   FUNNEL_GET           (native mode) fetch|build
-#   FUNNEL_VERSION       (native mode) release tag to fetch
+#   FUNNEL_GET           fetch|build
+#   FUNNEL_VERSION       release tag to fetch
 #   RUNNER_IMAGE         the runner image to execute (set by the wrapper)
 #   RUNNER_TEST_WORKSPACE  per-run scratch dir (default <repo>/.runner-test)
 #   FUNNEL_WORKDIR       Funnel install dir (default <repo>/.funnel); the binary is
 #                        fetched ONCE here and reused across runs (no re-download)
 #   RUNNER_USER          uid:gid to run the runner as (default: the host user)
-#   TEST_NET             test docker network name (default turbine-runner-test)
 # =============================================================================
 set -euo pipefail
 
@@ -71,12 +68,9 @@ FUNNEL_SCRIPT="${FRAMEWORK_DIR}/funnel.sh"
 RUNNER_NAME="${RUNNER_NAME:-runner}"
 
 # --- runner-agnostic defaults ----------------------------------------------
-# native (DEFAULT): run the Funnel binary as a HOST process. No Funnel container,
-#   no docker-socket mount => no docker-in-docker. Funnel's local driver still
+# Funnel always runs as a HOST process (native). No Funnel container, no
+#   docker-socket mount => no docker-in-docker. Funnel's local driver still
 #   uses the host `docker` CLI to run step containers (normal host docker).
-# docker (legacy): run Funnel as a container with the docker socket mounted.
-FUNNEL_MODE="${FUNNEL_MODE:-native}"
-FUNNEL_IMAGE="${FUNNEL_IMAGE:-quay.io/ohsu-comp-bio/funnel:latest}"
 # Where the native Funnel binary lives (managed by funnel.sh / `make funnel`).
 # Default: a consistent, gitignored subdir of the repo (<repo>/.funnel) so the
 # binary is downloaded once and reused across runs (override with FUNNEL_WORKDIR).
@@ -90,24 +84,17 @@ FUNNEL_PID=""
 # same consistent gitignored subdir base (<repo>/.runner-test); a fresh run.*
 # subdir is created inside it each run and removed by the *-clean targets.
 RUNNER_TEST_WORKSPACE="${RUNNER_TEST_WORKSPACE:-${REPO_ROOT}/.runner-test}"
-TEST_NET="${TEST_NET:-turbine-runner-test}"
 # Run the runner container as the HOST user so anything it drops on the shared
 # bind-mount (its work dir, outputs) is owned by the same uid that runs the
 # NATIVE Funnel host process. Otherwise Funnel cannot write task results back
 # into the runner's root-owned work dir ("permission denied" on upload).
 # Set RUNNER_USER=root:root (or any uid:gid) to override; empty = run as root.
 RUNNER_USER="${RUNNER_USER:-$(id -u):$(id -g)}"
-FUNNEL_NAME="turbine-funnel-test"
 
-# In docker mode the runner reaches Funnel over the test network alias "funnel".
-# In native mode Funnel binds on the host loopback, so the runner (in a
+# Funnel runs natively and binds on the host loopback, so the runner (in a
 # container) reaches the host via the docker bridge gateway, mapped to
 # host.docker.internal (see the --add-host on the runner `docker run` below).
-if [[ "${FUNNEL_MODE}" == "native" ]]; then
-  FUNNEL_HOSTNAME="host.docker.internal"
-else
-  FUNNEL_HOSTNAME="funnel"
-fi
+FUNNEL_HOSTNAME="host.docker.internal"
 TES_ENDPOINT="http://${FUNNEL_HOSTNAME}:8000"
 
 # Shared, runner-agnostic state. A fresh isolated dir per run is deliberate: a
@@ -147,8 +134,6 @@ cleanup() {
   if [[ -n "${FUNNEL_PID}" ]]; then
     kill "${FUNNEL_PID}" >/dev/null 2>&1 || true
   fi
-  docker rm -f "$FUNNEL_NAME" >/dev/null 2>&1 || true
-  docker network rm "$TEST_NET" >/dev/null 2>&1 || true
   # Best-effort: the work dir may hold files owned by the runner's uid that the
   # caller cannot remove; a leftover here does not affect a subsequent (isolated)
   # run.
@@ -172,33 +157,24 @@ log "work dir:    ${RUN_DIR}"
 log "TES endpoint (as seen by runner): ${TES_ENDPOINT}"
 mkdir -p "$SHARED_HOST" "$OUT_HOST"
 
-# --- network (docker mode only) ---------------------------------------------
-# Only needed in docker mode (runner talks to Funnel over the alias "funnel").
-# In native mode the runner uses the host network and reaches Funnel on the
-# host loopback directly.
-if [[ "${FUNNEL_MODE}" == "docker" ]]; then
-  docker network inspect "$TEST_NET" >/dev/null 2>&1 || docker network create "$TEST_NET" >/dev/null
+# --- Funnel (host process) --------------------------------------------------
+command -v curl >/dev/null 2>&1 || die "curl is required for the Funnel readiness check"
+# IDENTITY PATH: the runner (a container) bind-mounts SHARED_HOST at its REAL
+# host path, and the runner's shared work dir points at SHARED_HOST/... Funnel
+# runs on the host, so it reads that same host path directly; its local driver
+# also runs `docker` on the host to bind-mount the task workdir. No Funnel
+# container, no socket mount => no docker-in-docker.
+if [[ ! -x "${FUNNEL_BIN}" ]]; then
+  log "Funnel binary not found at ${FUNNEL_BIN}; fetching/building it"
+  FUNNEL_WORKDIR="${FUNNEL_WORKDIR}" FUNNEL_BIN="${FUNNEL_BIN}" \
+    FUNNEL_GET="${FUNNEL_GET}" FUNNEL_VERSION="${FUNNEL_VERSION}" \
+    bash "${FUNNEL_SCRIPT}" ensure
 fi
+command -v docker >/dev/null 2>&1 \
+  || die "the host 'docker' CLI is required (Funnel's local driver uses it to run step containers)"
 
-if [[ "${FUNNEL_MODE}" == "native" ]]; then
-  # --- Funnel: NATIVE (host process) ----------------------------------------
-  command -v curl >/dev/null 2>&1 || die "curl is required for the native mode readiness check"
-  # IDENTITY PATH: the runner (a container) bind-mounts SHARED_HOST at its REAL
-  # host path, and the runner's shared work dir points at SHARED_HOST/... Funnel
-  # runs on the host, so it reads that same host path directly; its local driver
-  # also runs `docker` on the host to bind-mount the task workdir. No Funnel
-  # container, no socket mount => no docker-in-docker.
-  if [[ ! -x "${FUNNEL_BIN}" ]]; then
-    log "Funnel binary not found at ${FUNNEL_BIN}; fetching/building it"
-    FUNNEL_WORKDIR="${FUNNEL_WORKDIR}" FUNNEL_BIN="${FUNNEL_BIN}" \
-      FUNNEL_GET="${FUNNEL_GET}" FUNNEL_VERSION="${FUNNEL_VERSION}" \
-      bash "${FUNNEL_SCRIPT}" ensure
-  fi
-  command -v docker >/dev/null 2>&1 \
-    || die "native mode needs the host 'docker' CLI (Funnel's local driver uses it to run step containers)"
-
-  mkdir -p "${SHARED_HOST}/funnel"
-  cat > "${RUNNER_TEST_WORKSPACE}/funnel.config.yaml" <<YAML
+mkdir -p "${SHARED_HOST}/funnel"
+cat > "${RUNNER_TEST_WORKSPACE}/funnel.config.yaml" <<YAML
 Database: boltdb
 Compute: local
 EventWriters: [log]
@@ -220,75 +196,25 @@ LocalStorage:
     - ${SHARED_HOST}
 YAML
 
-  log "starting Funnel NATIVELY (host process) on 127.0.0.1:8000 — no di-d"
-  "${FUNNEL_BIN}" server run --config "${RUNNER_TEST_WORKSPACE}/funnel.config.yaml" \
-    >"${RUNNER_TEST_WORKSPACE}/funnel.native.log" 2>&1 &
-  FUNNEL_PID=$!
+log "starting Funnel (host process) on 127.0.0.1:8000"
+"${FUNNEL_BIN}" server run --config "${RUNNER_TEST_WORKSPACE}/funnel.config.yaml" \
+  >"${RUNNER_TEST_WORKSPACE}/funnel.native.log" 2>&1 &
+FUNNEL_PID=$!
 
-  log "waiting for Funnel to become ready at 127.0.0.1:8000"
-  for i in $(seq 1 60); do
-    if curl -fsS "http://127.0.0.1:8000/ga4gh/tes/v1/service-info" >/dev/null 2>&1; then
-      break
-    fi
-    if ! kill -0 "${FUNNEL_PID}" >/dev/null 2>&1; then
-      tail -n 80 "${RUNNER_TEST_WORKSPACE}/funnel.native.log" 2>/dev/null || true
-      die "native Funnel process exited before becoming ready"
-    fi
-    sleep 1
-  done
-  curl -fsS "http://127.0.0.1:8000/ga4gh/tes/v1/service-info" >/dev/null 2>&1 \
-    || { tail -n 80 "${RUNNER_TEST_WORKSPACE}/funnel.native.log" 2>/dev/null || true; die "native Funnel did not become ready in time"; }
-  log "Funnel is ready"
-else
-  # --- Funnel: DOCKER (legacy, requires docker-in-docker) -------------------
-  cat > "${RUNNER_TEST_WORKSPACE}/funnel.config.yaml" <<YAML
-Database: boltdb
-Compute: local
-EventWriters: [log]
-
-BoltDB:
-  Path: ${SHARED_HOST}/funnel.db
-
-Server:
-  HostName: localhost
-  HTTPPort: "8000"
-  RPCPort: "9090"
-
-Worker:
-  WorkDir: ${SHARED_HOST}/funnel
-  DriverCommand: docker
-
-LocalStorage:
-  AllowedDirs:
-    - ${SHARED_HOST}
-YAML
-
-  log "starting Funnel in docker (${FUNNEL_IMAGE}) — legacy mode, uses docker socket"
-  docker run -d --name "$FUNNEL_NAME" \
-    --network "$TEST_NET" \
-    --network-alias "$FUNNEL_HOSTNAME" \
-    -p 8000:8000 \
-    -v /var/run/docker.sock:/var/run/docker.sock \
-    -v "${SHARED_HOST}:${SHARED_HOST}" \
-    -v "${RUNNER_TEST_WORKSPACE}/funnel.config.yaml:/funnel.config.yaml:ro" \
-    "$FUNNEL_IMAGE" server run --config /funnel.config.yaml \
-    >/dev/null
-
-  log "waiting for Funnel to become ready at ${TES_ENDPOINT}"
-  for i in $(seq 1 60); do
-    if curl -fsS "http://127.0.0.1:8000/ga4gh/tes/v1/service-info" >/dev/null 2>&1; then
-      break
-    fi
-    if ! docker ps --format '{{.Names}}' | grep -qx "$FUNNEL_NAME"; then
-      docker logs --tail 80 "$FUNNEL_NAME" || true
-      die "Funnel container exited before becoming ready"
-    fi
-    sleep 1
-  done
-  curl -fsS "http://127.0.0.1:8000/ga4gh/tes/v1/service-info" >/dev/null 2>&1 \
-    || { docker logs --tail 80 "$FUNNEL_NAME" || true; die "Funnel did not become ready in time"; }
-  log "Funnel is ready"
-fi
+log "waiting for Funnel to become ready at 127.0.0.1:8000"
+for i in $(seq 1 60); do
+  if curl -fsS "http://127.0.0.1:8000/ga4gh/tes/v1/service-info" >/dev/null 2>&1; then
+    break
+  fi
+  if ! kill -0 "${FUNNEL_PID}" >/dev/null 2>&1; then
+    tail -n 80 "${RUNNER_TEST_WORKSPACE}/funnel.native.log" 2>/dev/null || true
+    die "Funnel process exited before becoming ready"
+  fi
+  sleep 1
+done
+curl -fsS "http://127.0.0.1:8000/ga4gh/tes/v1/service-info" >/dev/null 2>&1 \
+  || { tail -n 80 "${RUNNER_TEST_WORKSPACE}/funnel.native.log" 2>/dev/null || true; die "Funnel did not become ready in time"; }
+log "Funnel is ready"
 
 # --- collect runner env + extra mounts (contract) ---------------------------
 RUNNER_ENV[TES_ENDPOINT]="$TES_ENDPOINT"   # every runner here is TES-based
@@ -325,36 +251,25 @@ log "  user:   ${RUNNER_USER:-<image default>}"
 # the output dir (bound to the runner's container-side out dir, which the
 # runner picks via the RUNNER_OUT_CONTAINER env var, default /nf-out).
 RC=0
-if [[ "${FUNNEL_MODE}" == "native" ]]; then
-  # The runner container must reach the NATIVE Funnel on the host loopback.
-  # On Linux, map host.docker.internal to the docker bridge gateway IP so the
-  # container can reach the host's 127.0.0.1:8000.
-  BRIDGE_GW="$(docker network inspect bridge --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}' 2>/dev/null || true)"
-  ADD_HOST_ARGS=()
-  if [[ -n "${BRIDGE_GW}" ]]; then
-    ADD_HOST_ARGS=(--add-host "host.docker.internal:${BRIDGE_GW}")
-    log "  mapping host.docker.internal -> ${BRIDGE_GW} (host gateway)"
-  else
-    log "  WARNING: could not resolve the docker bridge gateway; host.docker.internal may be unavailable"
-  fi
-  docker run --rm --name "turbine-runner-${RUNNER_NAME}-test" \
-    "${ADD_HOST_ARGS[@]}" \
-    "${USER_ARGS[@]}" \
-    -v "${SHARED_HOST}:${SHARED_HOST}" \
-    -v "${OUT_HOST}:${RUNNER_OUT_CONTAINER}" \
-    "${MOUNT_ARGS[@]}" \
-    "${ENV_ARGS[@]}" \
-    "$RUNNER_IMAGE" || RC=$?
+# The runner container must reach Funnel on the host loopback. On Linux, map
+# host.docker.internal to the docker bridge gateway IP so the container can
+# reach the host's 127.0.0.1:8000.
+BRIDGE_GW="$(docker network inspect bridge --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}' 2>/dev/null || true)"
+ADD_HOST_ARGS=()
+if [[ -n "${BRIDGE_GW}" ]]; then
+  ADD_HOST_ARGS=(--add-host "host.docker.internal:${BRIDGE_GW}")
+  log "  mapping host.docker.internal -> ${BRIDGE_GW} (host gateway)"
 else
-  docker run --rm --name "turbine-runner-${RUNNER_NAME}-test" \
-    --network "$TEST_NET" \
-    "${USER_ARGS[@]}" \
-    -v "${SHARED_HOST}:${SHARED_HOST}" \
-    -v "${OUT_HOST}:${RUNNER_OUT_CONTAINER}" \
-    "${MOUNT_ARGS[@]}" \
-    "${ENV_ARGS[@]}" \
-    "$RUNNER_IMAGE" || RC=$?
+  log "  WARNING: could not resolve the docker bridge gateway; host.docker.internal may be unavailable"
 fi
+docker run --rm --name "turbine-runner-${RUNNER_NAME}-test" \
+  "${ADD_HOST_ARGS[@]}" \
+  "${USER_ARGS[@]}" \
+  -v "${SHARED_HOST}:${SHARED_HOST}" \
+  -v "${OUT_HOST}:${RUNNER_OUT_CONTAINER}" \
+  "${MOUNT_ARGS[@]}" \
+  "${ENV_ARGS[@]}" \
+  "$RUNNER_IMAGE" || RC=$?
 
 # --- assert results (contract) ----------------------------------------------
 if [[ $RC -ne 0 ]]; then

@@ -20,7 +20,7 @@
 #   RUNNER_IMAGE     Runner image to test (default quay.io/calypr/turbine-nextflow:local)
 #   WORKFLOW_NAME    Value of the `name` pipeline parameter (default Turbine)
 #   NF_GA4GH_VERSION Pin the nf-ga4gh plugin version (default: latest)
-#   + the shared-harness env (RUNNER_TEST_WORKSPACE, FUNNEL_MODE, FUNNEL_GET, …),
+#   + the shared-harness env (RUNNER_TEST_WORKSPACE, FUNNEL_GET, FUNNEL_VERSION, …),
 #     documented in test/runner-test.sh.
 #
 set -euo pipefail

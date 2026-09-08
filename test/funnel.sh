@@ -19,6 +19,7 @@
 #   build    Build Funnel from source with Go and place it in the working dir.
 #   ensure   Ensure a Funnel binary exists (fetch by default; build if FUNNEL_GET=build).
 #   run      Start the Funnel server natively (foreground) with a local config.
+#   status   Show whether the Funnel server is running, and on which port.
 #   version  Print the version of the Funnel binary.
 #   clean    Remove the working directory (binary, source, data, logs).
 #
@@ -54,6 +55,18 @@ FUNNEL_RPC_PORT="${FUNNEL_RPC_PORT:-9090}"
 log() { printf '\033[1;34m[funnel]\033[0m %s\n' "$*"; }
 die() { printf '\033[1;31m[funnel] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "'$1' is required but not in PATH"; }
+
+# Return 0 if something is listening on host:port, 1 otherwise. Uses bash's
+# /dev/tcp (no external deps); wraps it in `timeout` when available so a
+# black-holed port can't hang the status check.
+port_open() {
+  local host="$1" port="$2"
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 3 bash -c "exec 3<>/dev/tcp/${host}/${port}" 2>/dev/null
+  else
+    (exec 3<>"/dev/tcp/${host}/${port}") 2>/dev/null
+  fi
+}
 
 detect_os() {
   case "$(uname -s | tr '[:upper:]' '[:lower:]')" in
@@ -184,6 +197,42 @@ cmd_run() {
   exec "${FUNNEL_BIN}" server run --config "${cfg}"
 }
 
+cmd_status() {
+  local host="${FUNNEL_HOST}"
+  local base_url="http://${host}:${FUNNEL_HTTP_PORT}"
+  local http_up=0 rpc_up=0
+
+  if port_open "${host}" "${FUNNEL_HTTP_PORT}"; then http_up=1; fi
+  if port_open "${host}" "${FUNNEL_RPC_PORT}";  then rpc_up=1; fi
+
+  if [[ "${http_up}" == "1" ]]; then
+    log "Funnel server IS RUNNING"
+    log "  HTTP/TES: ${base_url}  (up)"
+  else
+    printf '\033[1;31m[funnel] Funnel server is NOT running\033[0m\n'
+    log "  HTTP/TES: ${base_url}  (down)"
+  fi
+  if [[ "${rpc_up}" == "1" ]]; then
+    log "  RPC/gRPC: ${host}:${FUNNEL_RPC_PORT}  (up)"
+  else
+    log "  RPC/gRPC: ${host}:${FUNNEL_RPC_PORT}  (down)"
+  fi
+
+  # Bonus: confirm the server actually answers over HTTP, if curl is available.
+  if [[ "${http_up}" == "1" ]] && command -v curl >/dev/null 2>&1; then
+    local code
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "${base_url}/.well-known/tes/1.0.0" 2>/dev/null || echo 000)"
+    if [[ "${code}" != "000" ]]; then
+      log "  TES endpoint responded with HTTP ${code}"
+    else
+      log "  (port is open but no HTTP response — server may still be starting)"
+    fi
+  fi
+
+  # Exit non-zero when the HTTP/TES port is down so this is scriptable.
+  [[ "${http_up}" == "1" ]]
+}
+
 cmd_version() {
   [[ -x "${FUNNEL_BIN}" ]] || die "no Funnel binary at ${FUNNEL_BIN} (run 'funnel-fetch' first)"
   "${FUNNEL_BIN}" version
@@ -203,6 +252,7 @@ Subcommands:
   build    Build Funnel from source with Go (requires a matching Go toolchain).
   ensure   Ensure a Funnel binary exists (fetch by default; build if FUNNEL_GET=build).
   run      Start the Funnel server natively (foreground) with a generated local config.
+  status   Show whether the Funnel server is running, and on which port.
   version  Print the version of the Funnel binary.
   clean    Remove the working directory (binary, source, data, logs).
 
@@ -219,6 +269,7 @@ main() {
     build)            cmd_build ;;
     ensure)           cmd_ensure ;;
     run | start | serve) cmd_run ;;
+    status)           cmd_status ;;
     version)          cmd_version ;;
     clean)            cmd_clean ;;
     help | -h | --help) usage ;;
