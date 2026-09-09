@@ -6,6 +6,8 @@ package runner
 // The primary configuration is the host URL of the Cromwell server.
 
 import (
+	"fmt"
+
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
 )
@@ -29,12 +31,7 @@ func (r *CromwellRunner) Setup() error {
 	return nil
 }
 
-// RunTask implements [Runner].
-func (r *CromwellRunner) RunTask(task wes.RunRequest) error {
-	panic("unimplemented")
-}
-
-func (r *CromwellRunner) Run() error {
-	// Implement the logic to run a Cromwell workflow here.
-	return nil
+// RunTask implements [Runner]. Not yet implemented.
+func (r *CromwellRunner) RunTask(task wes.RunRequest) (string, error) {
+	return "", fmt.Errorf("cromwell runner: RunTask not implemented")
 }

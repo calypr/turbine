@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"fmt"
+
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
 )
@@ -24,12 +26,7 @@ func (r *SprocketRunner) Setup() error {
 	return nil
 }
 
-// RunTask implements [Runner].
-func (r *SprocketRunner) RunTask(task wes.RunRequest) error {
-	panic("unimplemented")
-}
-
-func (r *SprocketRunner) Run() error {
-	// Implement the logic to run a Sprocket workflow here.
-	return nil
+// RunTask implements [Runner]. Not yet implemented.
+func (r *SprocketRunner) RunTask(task wes.RunRequest) (string, error) {
+	return "", fmt.Errorf("sprocket runner: RunTask not implemented")
 }

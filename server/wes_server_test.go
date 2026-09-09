@@ -4,14 +4,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	client_wes "github.com/calypr/turbine/apigen/client/wes"
 	generated_wes "github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
+	"github.com/calypr/turbine/internal/tesclient"
 	"github.com/calypr/turbine/internal/wesclient"
 )
 
@@ -304,6 +307,117 @@ func TestServiceInfoReflectsConfiguredEngines(t *testing.T) {
 	}
 	if _, ok := out.WorkflowEngineVersions["cromwell"]; ok {
 		t.Fatal("service-info still reports cromwell, want only configured engines")
+	}
+}
+
+// fakeTES returns a GA4GH TES test server that reports the given status for any
+// task id.
+func fakeTES(status string) *httptest.Server {
+	handle := func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"tes-task-1"}`))
+			return
+		}
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"id":"tes-task-1","status":%q}`, status)))
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ga4gh/tes/v1/tasks", handle)
+	mux.HandleFunc("/ga4gh/tes/v1/tasks/", handle)
+	return httptest.NewServer(mux)
+}
+
+// TestDispatchPollsRunnerToComplete exercises the WES->TES bridge end to end:
+// a run submitted via HTTP is dispatched to a Nextflow runner, which submits a
+// task to a fake TES server, and the background poller transitions the run to
+// COMPLETE.
+func TestDispatchPollsRunnerToComplete(t *testing.T) {
+	tes := fakeTES("COMPLETE")
+	defer tes.Close()
+
+	cfg := config.Config{
+		TesServer: tes.URL,
+		Engines: map[string]config.EngineConfig{
+			"nextflow": {Nextflow: &config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}},
+		},
+	}
+
+	server := NewWESServer()
+	server.SetupRunners(cfg)
+	server.SetTESEndpoint(cfg.TesServer)
+	// Shrink the poll interval so the test is fast.
+	server.poll = PollOptions{Initial: time.Millisecond, Max: 10 * time.Millisecond}
+
+	handler := generated_wes.HandlerWithOptions(
+		generated_wes.NewStrictHandler(server, nil),
+		generated_wes.StdHTTPServerOptions{BaseURL: "/ga4gh/wes/v1"},
+	)
+
+	runID := createRun(t, handler)
+
+	// Wait for the background poller to move the run to COMPLETE.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		srv, ok := server.runs[runID]
+		if ok && srv.State != nil && *srv.State == generated_wes.COMPLETE {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("run %q did not reach COMPLETE", runID)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// The TES task id should have been tracked.
+	if server.tesTaskIDs[runID] == "" {
+		t.Fatalf("run %q has no tracked TES task id", runID)
+	}
+}
+
+// TestDispatchSkippedWithoutTESEndpoint confirms that runs are recorded (but not
+// dispatched) when no TES endpoint is configured, so the status handler stays
+// happy.
+func TestDispatchSkippedWithoutTESEndpoint(t *testing.T) {
+	server := NewWESServer()
+	server.SetupRunners(config.Config{Engines: map[string]config.EngineConfig{
+		"nextflow": {Nextflow: &config.NextflowConfig{Image: "img:latest"}},
+	}})
+	// No TES endpoint set; s.tes is nil.
+
+	handler := generated_wes.HandlerWithOptions(
+		generated_wes.NewStrictHandler(server, nil),
+		generated_wes.StdHTTPServerOptions{BaseURL: "/ga4gh/wes/v1"},
+	)
+	runID := createRun(t, handler)
+
+	// The run should exist and remain in INITIALIZING (never polled to a
+	// terminal state).
+	srv, ok := server.runs[runID]
+	if !ok {
+		t.Fatalf("run %q not recorded", runID)
+	}
+	if srv.State == nil || *srv.State != generated_wes.INITIALIZING {
+		t.Fatalf("state = %v, want INITIALIZING", srv.State)
+	}
+}
+
+func TestMapTESStatus(t *testing.T) {
+	cases := map[string]generated_wes.State{
+		tesclient.StatusComplete:    generated_wes.COMPLETE,
+		tesclient.StatusExecutorErr: generated_wes.EXECUTORERROR,
+		tesclient.StatusSystemErr:   generated_wes.SYSTEMERROR,
+		tesclient.StatusCanceled:    generated_wes.CANCELED,
+		tesclient.StatusCanceling:   generated_wes.CANCELED,
+		tesclient.StatusPreempted:   generated_wes.PREEMPTED,
+		tesclient.StatusPaused:      generated_wes.PAUSED,
+		tesclient.StatusQueued:      generated_wes.QUEUED,
+		tesclient.StatusRunning:     generated_wes.RUNNING,
+		"something-else":            generated_wes.UNKNOWN,
+	}
+	for tes, want := range cases {
+		if got := mapTESStatus(tes); got != want {
+			t.Errorf("mapTESStatus(%q) = %v, want %v", tes, got, want)
+		}
 	}
 }
 

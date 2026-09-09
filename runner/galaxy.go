@@ -5,6 +5,8 @@ package runner
 //
 
 import (
+	"fmt"
+
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
 )
@@ -19,9 +21,9 @@ type GalaxyRunner struct {
 	VersionString string
 }
 
-// RunTask implements [Runner].
-func (r *GalaxyRunner) RunTask(task wes.RunRequest) error {
-	panic("unimplemented")
+// RunTask implements [Runner]. Not yet implemented.
+func (r *GalaxyRunner) RunTask(task wes.RunRequest) (string, error) {
+	return "", fmt.Errorf("galaxy runner: RunTask not implemented")
 }
 
 func (r *GalaxyRunner) Version() string {
@@ -30,10 +32,5 @@ func (r *GalaxyRunner) Version() string {
 
 func (r *GalaxyRunner) Setup() error {
 	// Implement the setup logic for Galaxy here.
-	return nil
-}
-
-func (r *GalaxyRunner) Run() error {
-	// Implement the logic to run a Galaxy workflow here.
 	return nil
 }

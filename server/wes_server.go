@@ -8,30 +8,79 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	generated_wes "github.com/calypr/turbine/apigen/server/wes"
+	"github.com/calypr/turbine/internal/tesclient"
 	"github.com/calypr/turbine/runner"
 )
 
+// PollOptions tunes the background loop that polls a runner's backend for a
+// run's terminal state.
+type PollOptions struct {
+	// Initial is the first backoff interval between polls.
+	Initial time.Duration
+	// Max caps the backoff interval (exponential backoff saturates here).
+	Max time.Duration
+}
+
+// defaultPoll is the standard poll schedule: start at 1s, double each poll,
+// cap at 1m.
+var defaultPoll = PollOptions{Initial: time.Second, Max: time.Minute}
+
 // WESServer is the in-memory implementation of the WES server interface.
 type WESServer struct {
-	mu       sync.RWMutex
-	runs     map[string]*generated_wes.RunStatus
-	tasks    map[string][]generated_wes.TaskLog
-	requests map[string]*generated_wes.RunRequest
-	nextID   int
+	mu         sync.RWMutex
+	runs       map[string]*generated_wes.RunStatus
+	tasks      map[string][]generated_wes.TaskLog
+	requests   map[string]*generated_wes.RunRequest
+	tesTaskIDs map[string]string
+	nextID     int
 
 	engines map[string]runner.Runner
+
+	// tes is the client used to poll a runner's backend for completion. When
+	// nil, runs are recorded but not dispatched/pollled.
+	tes *tesclient.Client
+	// poll tunes the background poll loop.
+	poll PollOptions
+
+	// pollCtx cancels all in-flight background polls (used on shutdown).
+	pollCtx    context.Context
+	pollCancel context.CancelFunc
 }
 
 // NewWESServer creates a new WESServer instance.
 func NewWESServer() *WESServer {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &WESServer{
-		runs:     make(map[string]*generated_wes.RunStatus),
-		tasks:    make(map[string][]generated_wes.TaskLog),
-		requests: make(map[string]*generated_wes.RunRequest),
-		engines:  make(map[string]runner.Runner),
-		nextID:   1,
+		runs:       make(map[string]*generated_wes.RunStatus),
+		tasks:      make(map[string][]generated_wes.TaskLog),
+		requests:   make(map[string]*generated_wes.RunRequest),
+		tesTaskIDs: make(map[string]string),
+		engines:    make(map[string]runner.Runner),
+		nextID:     1,
+		poll:       defaultPoll,
+		pollCtx:    ctx,
+		pollCancel: cancel,
+	}
+}
+
+// SetTESEndpoint configures the TES/Funnel endpoint used to poll a runner's
+// task to completion. It must be called before runs are submitted. An empty
+// endpoint disables dispatch.
+func (s *WESServer) SetTESEndpoint(endpoint string) {
+	if endpoint == "" {
+		s.tes = nil
+		return
+	}
+	s.tes = tesclient.NewClient(endpoint)
+}
+
+// Shutdown cancels any in-flight background poll loops.
+func (s *WESServer) Shutdown() {
+	if s.pollCancel != nil {
+		s.pollCancel()
 	}
 }
 
@@ -110,7 +159,6 @@ func (s *WESServer) RunWorkflow(ctx context.Context, req generated_wes.RunWorkfl
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	runID := s.nextRunID()
 	state := generated_wes.INITIALIZING
@@ -144,8 +192,135 @@ func (s *WESServer) RunWorkflow(ctx context.Context, req generated_wes.RunWorkfl
 
 	s.runs[runID] = run
 	s.requests[runID] = workflowRequest
+	s.mu.Unlock()
+
+	// The run is recorded and the HTTP response returns the new run id
+	// immediately. A background goroutine submits the run to its runner and
+	// polls the runner's backend for completion, updating the run's state.
+	s.dispatch(runID, workflowRequest)
 
 	return generated_wes.RunWorkflow200JSONResponse(generated_wes.RunId{RunId: &runID}), nil
+}
+
+// dispatch submits a run to its runner and polls the runner's backend until the
+// task reaches a terminal state, updating the run's state in the table. It runs
+// in a goroutine so the HTTP response returns the run id immediately.
+func (s *WESServer) dispatch(runID string, req *generated_wes.RunRequest) {
+	if s.tes == nil {
+		// No TES endpoint configured: nothing to dispatch to.
+		return
+	}
+	go s.runDispatch(runID, req)
+}
+
+func (s *WESServer) runDispatch(runID string, req *generated_wes.RunRequest) {
+	runner := s.selectRunner(req)
+	if runner == nil {
+		s.setState(runID, generated_wes.SYSTEMERROR)
+		return
+	}
+
+	// Submit the task to the runner's backend.
+	tesTaskID, err := runner.RunTask(*req)
+	if err != nil {
+		s.setState(runID, generated_wes.SYSTEMERROR)
+		return
+	}
+
+	// Record the backend task id and track it to completion.
+	s.mu.Lock()
+	s.tesTaskIDs[runID] = tesTaskID
+	s.mu.Unlock()
+	s.pollToTerminal(runID, tesTaskID)
+}
+
+// selectRunner picks the runner for a run by name (workflow_engine), falling back
+// to the sole configured engine. Returns nil when no engine is configured.
+func (s *WESServer) selectRunner(req *generated_wes.RunRequest) runner.Runner {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if req.WorkflowEngine != nil && *req.WorkflowEngine != "" {
+		if r, ok := s.engines[*req.WorkflowEngine]; ok {
+			return r
+		}
+		return nil
+	}
+	if len(s.engines) == 1 {
+		for _, r := range s.engines {
+			return r
+		}
+	}
+	return nil
+}
+
+// pollToTerminal polls the TES task until it reaches a terminal state, mapping
+// each observed status to the run's WES state. Exponential backoff starts at
+// poll.Initial and doubles up to poll.Max. Cancellation (ctx) stops the loop.
+func (s *WESServer) pollToTerminal(runID, tesTaskID string) {
+	ctx := s.pollCtx
+	interval := s.poll.Initial
+
+	for {
+		pollCtx, cancel := context.WithTimeout(ctx, s.poll.Max)
+		status, err := s.tes.GetTask(pollCtx, tesTaskID)
+		cancel()
+
+		if err == nil {
+			wesState := mapTESStatus(status.Status)
+			s.setState(runID, wesState)
+			if tesclient.IsTerminal(status.Status) {
+				return
+			}
+		}
+
+		// Either a transient poll error or we have not yet reached a terminal
+		// state: back off and retry, unless the loop is cancelled.
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+			if err == nil {
+				interval *= 2
+				if s.poll.Max > 0 && interval > s.poll.Max {
+					interval = s.poll.Max
+				}
+			}
+		}
+	}
+}
+
+// setState records a run's new state.
+func (s *WESServer) setState(runID string, state generated_wes.State) {
+	s.mu.Lock()
+	if run, ok := s.runs[runID]; ok {
+		run.State = &state
+	}
+	s.mu.Unlock()
+}
+
+// mapTESStatus maps a GA4GH TES task status to the equivalent WES run state.
+func mapTESStatus(tes string) generated_wes.State {
+	switch tes {
+	case tesclient.StatusComplete:
+		return generated_wes.COMPLETE
+	case tesclient.StatusExecutorErr:
+		return generated_wes.EXECUTORERROR
+	case tesclient.StatusSystemErr:
+		return generated_wes.SYSTEMERROR
+	case tesclient.StatusCanceled, tesclient.StatusCanceling:
+		return generated_wes.CANCELED
+	case tesclient.StatusPreempted:
+		return generated_wes.PREEMPTED
+	case tesclient.StatusPaused:
+		return generated_wes.PAUSED
+	case tesclient.StatusQueued:
+		return generated_wes.QUEUED
+	case tesclient.StatusRunning:
+		return generated_wes.RUNNING
+	default:
+		return generated_wes.UNKNOWN
+	}
 }
 
 func (s *WESServer) GetRunLog(ctx context.Context, req generated_wes.GetRunLogRequestObject) (generated_wes.GetRunLogResponseObject, error) {

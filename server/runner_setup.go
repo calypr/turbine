@@ -15,7 +15,7 @@ func (s *WESServer) SetupRunners(cfg config.Config) {
 		var r runner.Runner
 
 		if ec.Nextflow != nil {
-			r = runner.NewNextflowRunner(*ec.Nextflow)
+				r = runner.NewNextflowRunner(*ec.Nextflow, cfg.TesServer)
 		} else if ec.Galaxy != nil {
 			r = runner.NewGalaxyRunner(*ec.Galaxy)
 		} else if ec.Cromwell != nil {

@@ -1,6 +1,8 @@
 package runner
 
 import (
+	"fmt"
+
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
 )
@@ -24,12 +26,7 @@ func (r *SnakemakeRunner) Setup() error {
 	return nil
 }
 
-// RunTask implements [Runner].
-func (r *SnakemakeRunner) RunTask(task wes.RunRequest) error {
-	panic("unimplemented")
-}
-
-func (r *SnakemakeRunner) Run() error {
-	// Implement the logic to run a Snakemake workflow here.
-	return nil
+// RunTask implements [Runner]. Not yet implemented.
+func (r *SnakemakeRunner) RunTask(task wes.RunRequest) (string, error) {
+	return "", fmt.Errorf("snakemake runner: RunTask not implemented")
 }

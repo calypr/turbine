@@ -83,6 +83,8 @@ var Cmd = &cobra.Command{
 		// keeping Fiber as the process's HTTP server.
 		wesSrv := wes.NewWESServer()
 		wesSrv.SetupRunners(cfg)
+		wesSrv.SetTESEndpoint(cfg.TesServer)
+
 		handler := generated_wes.NewStrictHandler(wesSrv, nil)
 		wesHandler := generated_wes.HandlerWithOptions(handler, generated_wes.StdHTTPServerOptions{
 			BaseURL: "/ga4gh/wes/v1",
@@ -117,6 +119,7 @@ var Cmd = &cobra.Command{
 		if err := app.ShutdownWithContext(shutdownCtx); err != nil {
 			fatal("server shutdown failed", "err", err)
 		}
+		wesSrv.Shutdown()
 		logger.Info("server shutdown complete")
 
 	},
