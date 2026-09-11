@@ -90,4 +90,30 @@ func TestNextflowSetupRequiresImageAndEndpoint(t *testing.T) {
 	}
 }
 
+func TestNextflowStatusMapsTESState(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ga4gh/tes/v1/tasks/task-42", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "task-42", "status": "RUNNING"})
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL)
+	if err := r.Setup(); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	state, err := r.Status("task-42")
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if state != wes.RUNNING {
+		t.Fatalf("Status = %q, want %q", state, wes.RUNNING)
+	}
+}
+
 func ptr(s string) *string { return &s }

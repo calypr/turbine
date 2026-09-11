@@ -26,6 +26,13 @@ func (r *CromwellRunner) Version() string {
 	return r.VersionString
 }
 
+// SetVersion overrides the advertised Cromwell version.
+func (r *CromwellRunner) SetVersion(v string) {
+	if v != "" {
+		r.VersionString = v
+	}
+}
+
 func (r *CromwellRunner) Setup() error {
 	// Implement the setup logic for Cromwell here.
 	return nil
@@ -34,4 +41,9 @@ func (r *CromwellRunner) Setup() error {
 // RunTask implements [Runner]. Not yet implemented.
 func (r *CromwellRunner) RunTask(task wes.RunRequest) (string, error) {
 	return "", fmt.Errorf("cromwell runner: RunTask not implemented")
+}
+
+// Status implements [Runner]. Not yet implemented.
+func (r *CromwellRunner) Status(backendID string) (wes.State, error) {
+	return wes.UNKNOWN, fmt.Errorf("cromwell runner: Status not implemented")
 }

@@ -18,6 +18,7 @@ import (
 
 	generated_wes "github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
+	"github.com/calypr/turbine/dbi"
 	wes "github.com/calypr/turbine/server"
 )
 
@@ -78,12 +79,25 @@ var Cmd = &cobra.Command{
 		})
 		app.Use(recover.New())
 
+		// Open the persistence backend (source of truth for run state). When no
+		// backend is configured, fall back to the in-memory store.
+		db, err := dbi.StartDatabase(cfg.Database)
+		if err != nil {
+			fatal("failed to start database", "err", err)
+		}
+		if db == nil {
+			db = dbi.NewMemory()
+			if err := db.Connect(); err != nil {
+				fatal("failed to connect in-memory database", "err", err)
+			}
+		}
+
 		// Generate OpenAPI routes as net/http handlers, then mount them on Fiber v3.
 		// Fiber's adaptor preserves the generated request/response semantics while
 		// keeping Fiber as the process's HTTP server.
-		wesSrv := wes.NewWESServer()
+		wesSrv := wes.NewWESServer(db)
 		wesSrv.SetupRunners(cfg)
-		wesSrv.SetTESEndpoint(cfg.TesServer)
+		wesSrv.StartWatcher()
 
 		handler := generated_wes.NewStrictHandler(wesSrv, nil)
 		wesHandler := generated_wes.HandlerWithOptions(handler, generated_wes.StdHTTPServerOptions{

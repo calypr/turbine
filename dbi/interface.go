@@ -1,0 +1,68 @@
+package dbi
+
+import (
+	"github.com/calypr/turbine/apigen/server/wes"
+	"github.com/calypr/turbine/config"
+)
+
+// RunRecord is the full server-side record for a single WES run. It extends
+// the WES RunRequest with the server-tracked state: the current WES state, the
+// runner-specific backend identifier (e.g. a TES task id or a Cromwell workflow
+// id) used to poll for progress, and the name of the engine (runner) that owns
+// the run. BackendID and EngineName are not part of the public WES RunStatus
+// or RunLog responses; they exist so the background watcher knows how to reach
+// the run's backend.
+type RunRecord struct {
+	ID         string
+	Request    wes.RunRequest
+	State      wes.State
+	BackendID  string
+	EngineName string
+}
+
+// Database is the persistence backend for WES runs. All state read by the WES
+// handlers and written by the background watcher flows through this interface,
+// so the in-memory and future SQL implementations behave identically.
+type Database interface {
+	Connect() error
+
+	// AddRun stores a new run in the INITIALIZING state and returns its id.
+	AddRun(req wes.RunRequest, engineName string) (string, error)
+
+	// GetRun returns the full record for id, or an error if it does not exist.
+	GetRun(id string) (RunRecord, error)
+
+	// UpdateRunState sets the WES state for id.
+	UpdateRunState(id string, state wes.State) error
+
+	// SetBackendID records the runner's backend identifier for id.
+	SetBackendID(id string, backendID string) error
+
+	// ListActiveRuns returns all runs whose state is not yet terminal.
+	ListActiveRuns() ([]RunRecord, error)
+
+	// ListAll returns every stored run.
+	ListAll() ([]RunRecord, error)
+}
+
+// IsTerminalState reports whether a WES state is terminal, i.e. the run will
+// not progress further and no longer needs to be polled.
+func IsTerminalState(state wes.State) bool {
+	switch state {
+	case wes.COMPLETE, wes.EXECUTORERROR, wes.SYSTEMERROR, wes.CANCELED, wes.PREEMPTED:
+		return true
+	default:
+		return false
+	}
+}
+
+// StartDatabase constructs and connects a Database from config. It returns a
+// nil Database (with a nil error) when no backend is configured, so callers may
+// fall back to an in-memory store.
+func StartDatabase(conf config.DatabaseConfig) (Database, error) {
+	if conf.Memory != nil {
+		db := NewMemory()
+		return db, db.Connect()
+	}
+	return nil, nil
+}

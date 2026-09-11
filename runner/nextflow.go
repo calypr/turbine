@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
@@ -54,6 +55,13 @@ func (r *NextflowRunner) Version() string {
 	return r.VersionString
 }
 
+// SetVersion overrides the advertised Nextflow version.
+func (r *NextflowRunner) SetVersion(v string) {
+	if v != "" {
+		r.VersionString = v
+	}
+}
+
 // Setup validates that the runner has an image and a TES endpoint. It does not
 // contact the server.
 func (r *NextflowRunner) Setup() error {
@@ -70,6 +78,18 @@ func (r *NextflowRunner) Setup() error {
 // it to the TES server, returning the new task id.
 func (r *NextflowRunner) RunTask(task wes.RunRequest) (string, error) {
 	return r.tes.CreateTask(context.Background(), r.buildTask(task))
+}
+
+// Status reports the WES state of the TES task identified by backendID by
+// querying the runner's TES server and mapping its status to a WES state.
+func (r *NextflowRunner) Status(backendID string) (wes.State, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	status, err := r.tes.GetTask(ctx, backendID)
+	if err != nil {
+		return wes.UNKNOWN, err
+	}
+	return MapTESStatus(status.Status), nil
 }
 
 // buildTask assembles the TES task whose single executor is the Nextflow runner.

@@ -4,6 +4,8 @@ type Config struct {
 	Server    string                  `json:"server"`     // IP address and port of the server
 	TesServer string                  `json:"tes_server"` // URL of the TES server
 	Engines   map[string]EngineConfig `json:"engines"`
+
+	Database DatabaseConfig `json:"database"`
 }
 
 type EngineConfig struct {
@@ -38,4 +40,16 @@ type SprocketConfig struct {
 
 type ProxyConfig struct {
 	Server string `json:"server"`
+}
+
+type DatabaseConfig struct {
+	Memory   *MemoryConfig   `json:"memory"`
+	Postgres *PostgresConfig `json:"postgres"`
+}
+
+type MemoryConfig struct {
+}
+
+type PostgresConfig struct {
+	DSN string `json:"dsn"`
 }

@@ -14,14 +14,25 @@ import (
 	client_wes "github.com/calypr/turbine/apigen/client/wes"
 	generated_wes "github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
+	"github.com/calypr/turbine/dbi"
 	"github.com/calypr/turbine/internal/tesclient"
 	"github.com/calypr/turbine/internal/wesclient"
+	"github.com/calypr/turbine/runner"
 )
+
+// newTestServer builds a WESServer backed by a fresh in-memory database.
+func newTestServer() (*WESServer, dbi.Database) {
+	db := dbi.NewMemory()
+	if err := db.Connect(); err != nil {
+		panic(err)
+	}
+	return NewWESServer(db), db
+}
 
 func TestGeneratedWESRoutesCreateAndReadRun(t *testing.T) {
 	t.Parallel()
 
-	server := NewWESServer()
+	server, _ := newTestServer()
 	handler := generated_wes.HandlerWithOptions(
 		generated_wes.NewStrictHandler(server, nil),
 		generated_wes.StdHTTPServerOptions{BaseURL: "/ga4gh/wes/v1"},
@@ -71,7 +82,7 @@ func TestGeneratedWESRoutesCreateAndReadRun(t *testing.T) {
 func TestRunLifecycleCancelLogTasks(t *testing.T) {
 	t.Parallel()
 
-	server := NewWESServer()
+	server, _ := newTestServer()
 	handler := generated_wes.HandlerWithOptions(
 		generated_wes.NewStrictHandler(server, nil),
 		generated_wes.StdHTTPServerOptions{BaseURL: "/ga4gh/wes/v1"},
@@ -140,7 +151,7 @@ func TestRunLifecycleCancelLogTasks(t *testing.T) {
 func TestListRunsReflectsCreatedRuns(t *testing.T) {
 	t.Parallel()
 
-	server := NewWESServer()
+	server, _ := newTestServer()
 	handler := generated_wes.HandlerWithOptions(
 		generated_wes.NewStrictHandler(server, nil),
 		generated_wes.StdHTTPServerOptions{BaseURL: "/ga4gh/wes/v1"},
@@ -210,7 +221,7 @@ func createRun(t *testing.T, handler http.Handler) string {
 func TestClientRoundTripSubmitAndList(t *testing.T) {
 	t.Parallel()
 
-	server := NewWESServer()
+	server, _ := newTestServer()
 	handler := generated_wes.HandlerWithOptions(
 		generated_wes.NewStrictHandler(server, nil),
 		generated_wes.StdHTTPServerOptions{BaseURL: "/ga4gh/wes/v1"},
@@ -274,12 +285,15 @@ func TestClientRoundTripSubmitAndList(t *testing.T) {
 func TestServiceInfoReflectsConfiguredEngines(t *testing.T) {
 	t.Parallel()
 
-	cfg := config.Config{Engines: map[string]config.EngineConfig{
-		"nextflow": {Version: "24.10"},
-		"galaxy":   {}, // no version -> should default to "latest"
-	}}
+	cfg := config.Config{
+		TesServer: "http://tes.example",
+		Engines: map[string]config.EngineConfig{
+			"nextflow": {Version: "24.10", Nextflow: &config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}},
+			"galaxy":   {Galaxy: &config.GalaxyConfig{}}, // no version -> should default to "latest"
+		},
+	}
 
-	server := NewWESServer()
+	server, _ := newTestServer()
 	server.SetupRunners(cfg)
 
 	handler := generated_wes.HandlerWithOptions(
@@ -319,7 +333,7 @@ func fakeTES(status string) *httptest.Server {
 			_, _ = w.Write([]byte(`{"id":"tes-task-1"}`))
 			return
 		}
-		_, _ = w.Write([]byte(fmt.Sprintf(`{"id":"tes-task-1","status":%q}`, status)))
+		_, _ = w.Write(fmt.Appendf(nil, `{"id":"tes-task-1","status":%q}`, status))
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ga4gh/tes/v1/tasks", handle)
@@ -342,11 +356,12 @@ func TestDispatchPollsRunnerToComplete(t *testing.T) {
 		},
 	}
 
-	server := NewWESServer()
+	server, db := newTestServer()
 	server.SetupRunners(cfg)
-	server.SetTESEndpoint(cfg.TesServer)
 	// Shrink the poll interval so the test is fast.
-	server.poll = PollOptions{Initial: time.Millisecond, Max: 10 * time.Millisecond}
+	server.SetPoll(PollOptions{Initial: time.Millisecond, Max: 10 * time.Millisecond})
+	server.StartWatcher()
+	defer server.StopWatcher()
 
 	handler := generated_wes.HandlerWithOptions(
 		generated_wes.NewStrictHandler(server, nil),
@@ -355,49 +370,161 @@ func TestDispatchPollsRunnerToComplete(t *testing.T) {
 
 	runID := createRun(t, handler)
 
-	// Wait for the background poller to move the run to COMPLETE.
+	// Wait for the background watcher to submit the run and move it to
+	// COMPLETE.
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		srv, ok := server.runs[runID]
-		if ok && srv.State != nil && *srv.State == generated_wes.COMPLETE {
+		rec, err := db.GetRun(runID)
+		if err == nil && rec.State == generated_wes.COMPLETE {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("run %q did not reach COMPLETE", runID)
+			rec, _ := db.GetRun(runID)
+			t.Fatalf("run %q did not reach COMPLETE (state=%v, backendID=%q)", runID, rec.State, rec.BackendID)
 		}
 		time.Sleep(time.Millisecond)
 	}
 
-	// The TES task id should have been tracked.
-	if server.tesTaskIDs[runID] == "" {
+	// The TES task id should have been tracked in the database.
+	rec, err := db.GetRun(runID)
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if rec.BackendID == "" {
 		t.Fatalf("run %q has no tracked TES task id", runID)
 	}
 }
 
-// TestDispatchSkippedWithoutTESEndpoint confirms that runs are recorded (but not
-// dispatched) when no TES endpoint is configured, so the status handler stays
-// happy.
-func TestDispatchSkippedWithoutTESEndpoint(t *testing.T) {
-	server := NewWESServer()
-	server.SetupRunners(config.Config{Engines: map[string]config.EngineConfig{
-		"nextflow": {Nextflow: &config.NextflowConfig{Image: "img:latest"}},
-	}})
-	// No TES endpoint set; s.tes is nil.
+// fakeRunner is a runnerIface for exercising the watcher without a real engine.
+type fakeRunner struct {
+	backendID  string
+	status     generated_wes.State
+	runTaskErr error
+}
 
-	handler := generated_wes.HandlerWithOptions(
-		generated_wes.NewStrictHandler(server, nil),
-		generated_wes.StdHTTPServerOptions{BaseURL: "/ga4gh/wes/v1"},
-	)
-	runID := createRun(t, handler)
-
-	// The run should exist and remain in INITIALIZING (never polled to a
-	// terminal state).
-	srv, ok := server.runs[runID]
-	if !ok {
-		t.Fatalf("run %q not recorded", runID)
+func (f *fakeRunner) Setup() error        { return nil }
+func (f *fakeRunner) Version() string     { return "test" }
+func (f *fakeRunner) SetVersion(v string) {}
+func (f *fakeRunner) RunTask(task generated_wes.RunRequest) (string, error) {
+	if f.runTaskErr != nil {
+		return "", f.runTaskErr
 	}
-	if srv.State == nil || *srv.State != generated_wes.INITIALIZING {
-		t.Fatalf("state = %v, want INITIALIZING", srv.State)
+	return f.backendID, nil
+}
+func (f *fakeRunner) Status(backendID string) (generated_wes.State, error) {
+	return f.status, nil
+}
+
+// registerFakeEngine adds a fake runner under a given engine name for a watcher
+// test.
+func registerFakeEngine(server *WESServer, name string, r runner.Runner) {
+	server.mu.Lock()
+	server.engines[name] = r
+	server.mu.Unlock()
+}
+
+// TestWatcherSubmitsAndPolls confirms the watcher submits a run to its engine
+// and then polls it to a terminal state, recording both in the database.
+func TestWatcherSubmitsAndPolls(t *testing.T) {
+	t.Parallel()
+	server, db := newTestServer()
+	registerFakeEngine(server, "eng", &fakeRunner{backendID: "backend-1", status: generated_wes.COMPLETE})
+
+	w := NewWatcher(server)
+
+	engine := "eng"
+	runID, err := db.AddRun(generated_wes.RunRequest{
+		WorkflowType:        "CWL",
+		WorkflowTypeVersion: "v1.2",
+		WorkflowUrl:         "https://example.test/w.cwl",
+		WorkflowEngine:      &engine,
+	}, "eng")
+	if err != nil {
+		t.Fatalf("add run: %v", err)
+	}
+
+	// First tick submits (no backend id) and records the backend id.
+	w.tick()
+	rec, err := db.GetRun(runID)
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if rec.BackendID != "backend-1" {
+		t.Fatalf("backendID = %q, want backend-1", rec.BackendID)
+	}
+	if rec.State != generated_wes.INITIALIZING {
+		t.Fatalf("state = %v, want INITIALIZING after submit", rec.State)
+	}
+
+	// Second tick polls the status and records the terminal state.
+	w.tick()
+	rec, err = db.GetRun(runID)
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if rec.State != generated_wes.COMPLETE {
+		t.Fatalf("state = %v, want COMPLETE", rec.State)
+	}
+}
+
+// TestWatcherFinalizesCanceling confirms a CANCELING run is finalized to
+// CANCELED by the watcher, regardless of whether a backend id exists.
+func TestWatcherFinalizesCanceling(t *testing.T) {
+	t.Parallel()
+	server, db := newTestServer()
+
+	engine := "eng"
+	runID, err := db.AddRun(generated_wes.RunRequest{
+		WorkflowType:        "CWL",
+		WorkflowTypeVersion: "v1.2",
+		WorkflowUrl:         "https://example.test/w.cwl",
+		WorkflowEngine:      &engine,
+	}, "eng")
+	if err != nil {
+		t.Fatalf("add run: %v", err)
+	}
+	if err := db.UpdateRunState(runID, generated_wes.CANCELING); err != nil {
+		t.Fatalf("set canceling: %v", err)
+	}
+
+	w := NewWatcher(server)
+	w.tick()
+
+	rec, err := db.GetRun(runID)
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if rec.State != generated_wes.CANCELED {
+		t.Fatalf("state = %v, want CANCELED", rec.State)
+	}
+}
+
+// TestWatcherUnresolvableEngineBecomesSystemError confirms a run that cannot be
+// resolved to an engine is finalized to SYSTEMERROR.
+func TestWatcherUnresolvableEngineBecomesSystemError(t *testing.T) {
+	t.Parallel()
+	server, db := newTestServer()
+
+	engine := "no-such-engine"
+	runID, err := db.AddRun(generated_wes.RunRequest{
+		WorkflowType:        "CWL",
+		WorkflowTypeVersion: "v1.2",
+		WorkflowUrl:         "https://example.test/w.cwl",
+		WorkflowEngine:      &engine,
+	}, "no-such-engine")
+	if err != nil {
+		t.Fatalf("add run: %v", err)
+	}
+
+	w := NewWatcher(server)
+	w.tick()
+
+	rec, err := db.GetRun(runID)
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if rec.State != generated_wes.SYSTEMERROR {
+		t.Fatalf("state = %v, want SYSTEMERROR", rec.State)
 	}
 }
 
@@ -415,8 +542,8 @@ func TestMapTESStatus(t *testing.T) {
 		"something-else":            generated_wes.UNKNOWN,
 	}
 	for tes, want := range cases {
-		if got := mapTESStatus(tes); got != want {
-			t.Errorf("mapTESStatus(%q) = %v, want %v", tes, got, want)
+		if got := runner.MapTESStatus(tes); got != want {
+			t.Errorf("MapTESStatus(%q) = %v, want %v", tes, got, want)
 		}
 	}
 }

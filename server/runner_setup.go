@@ -15,7 +15,7 @@ func (s *WESServer) SetupRunners(cfg config.Config) {
 		var r runner.Runner
 
 		if ec.Nextflow != nil {
-				r = runner.NewNextflowRunner(*ec.Nextflow, cfg.TesServer)
+			r = runner.NewNextflowRunner(*ec.Nextflow, cfg.TesServer)
 		} else if ec.Galaxy != nil {
 			r = runner.NewGalaxyRunner(*ec.Galaxy)
 		} else if ec.Cromwell != nil {
@@ -31,6 +31,9 @@ func (s *WESServer) SetupRunners(cfg config.Config) {
 				// Skip engines that fail to set up rather than aborting the whole server.
 				continue
 			}
+			// Advertise the configured engine version (defaulting to the
+			// runner's own version when none is configured).
+			r.SetVersion(ec.Version)
 			s.mu.Lock()
 			s.engines[name] = r
 			s.mu.Unlock()

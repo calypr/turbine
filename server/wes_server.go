@@ -11,14 +11,14 @@ import (
 	"time"
 
 	generated_wes "github.com/calypr/turbine/apigen/server/wes"
-	"github.com/calypr/turbine/internal/tesclient"
+	"github.com/calypr/turbine/dbi"
 	"github.com/calypr/turbine/runner"
 )
 
-// PollOptions tunes the background loop that polls a runner's backend for a
-// run's terminal state.
+// PollOptions tunes the background watcher loop that submits runs and polls
+// their runner's backend for a terminal state.
 type PollOptions struct {
-	// Initial is the first backoff interval between polls.
+	// Initial is the first backoff interval between polls of a run.
 	Initial time.Duration
 	// Max caps the backoff interval (exponential backoff saturates here).
 	Max time.Duration
@@ -28,60 +28,67 @@ type PollOptions struct {
 // cap at 1m.
 var defaultPoll = PollOptions{Initial: time.Second, Max: time.Minute}
 
-// WESServer is the in-memory implementation of the WES server interface.
+// WESServer implements the WES server interface. All run state is persisted
+// through a dbi.Database (the source of truth); the in-memory maps that once
+// held run state have been removed. A single background watcher
+// (see watcher.go) submits runs to their runner and polls for completion.
 type WESServer struct {
-	mu         sync.RWMutex
-	runs       map[string]*generated_wes.RunStatus
-	tasks      map[string][]generated_wes.TaskLog
-	requests   map[string]*generated_wes.RunRequest
-	tesTaskIDs map[string]string
-	nextID     int
-
+	mu      sync.RWMutex
 	engines map[string]runner.Runner
 
-	// tes is the client used to poll a runner's backend for completion. When
-	// nil, runs are recorded but not dispatched/pollled.
-	tes *tesclient.Client
-	// poll tunes the background poll loop.
+	// db is the persistence backend and the source of truth for run state.
+	db dbi.Database
+	// poll tunes the background watcher loop.
 	poll PollOptions
 
-	// pollCtx cancels all in-flight background polls (used on shutdown).
-	pollCtx    context.Context
-	pollCancel context.CancelFunc
+	// watcher is the single background goroutine that submits and polls runs.
+	watcher *Watcher
 }
 
-// NewWESServer creates a new WESServer instance.
-func NewWESServer() *WESServer {
-	ctx, cancel := context.WithCancel(context.Background())
+// NewWESServer creates a new WESServer instance that reads and writes run
+// state through db.
+func NewWESServer(db dbi.Database) *WESServer {
 	return &WESServer{
-		runs:       make(map[string]*generated_wes.RunStatus),
-		tasks:      make(map[string][]generated_wes.TaskLog),
-		requests:   make(map[string]*generated_wes.RunRequest),
-		tesTaskIDs: make(map[string]string),
-		engines:    make(map[string]runner.Runner),
-		nextID:     1,
-		poll:       defaultPoll,
-		pollCtx:    ctx,
-		pollCancel: cancel,
+		engines: make(map[string]runner.Runner),
+		db:      db,
+		poll:    defaultPoll,
 	}
 }
 
-// SetTESEndpoint configures the TES/Funnel endpoint used to poll a runner's
-// task to completion. It must be called before runs are submitted. An empty
-// endpoint disables dispatch.
-func (s *WESServer) SetTESEndpoint(endpoint string) {
-	if endpoint == "" {
-		s.tes = nil
-		return
-	}
-	s.tes = tesclient.NewClient(endpoint)
+// SetPoll overrides the watcher's poll schedule. It must be called before
+// StartWatcher.
+func (s *WESServer) SetPoll(poll PollOptions) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.poll = poll
 }
 
-// Shutdown cancels any in-flight background poll loops.
+// StartWatcher launches the single background goroutine that submits runs and
+// polls their runners until they reach a terminal state.
+func (s *WESServer) StartWatcher() {
+	// NewWatcher reads the poll schedule (taking the read lock), so build it
+	// before taking the write lock to avoid self-deadlock.
+	w := NewWatcher(s)
+	s.mu.Lock()
+	s.watcher = w
+	s.mu.Unlock()
+	w.Start()
+}
+
+// StopWatcher stops the background watcher, if one is running.
+func (s *WESServer) StopWatcher() {
+	s.mu.Lock()
+	w := s.watcher
+	s.watcher = nil
+	s.mu.Unlock()
+	if w != nil {
+		w.Stop()
+	}
+}
+
+// Shutdown stops any in-flight background watcher.
 func (s *WESServer) Shutdown() {
-	if s.pollCancel != nil {
-		s.pollCancel()
-	}
+	s.StopWatcher()
 }
 
 // Ensure WESServer implements StrictServerInterface at compile time.
@@ -89,31 +96,48 @@ var _ generated_wes.StrictServerInterface = (*WESServer)(nil)
 
 // --- helpers ---
 
-func (s *WESServer) nextRunID() string {
-	id := fmt.Sprintf("run-%d", s.nextID)
-	s.nextID++
-	return id
+// engineFor returns the runner selected for req, mirroring the engine
+// resolution rules: an explicitly requested engine, else the sole configured
+// engine, else nil.
+func (s *WESServer) engineFor(req *generated_wes.RunRequest) runner.Runner {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if req.WorkflowEngine != nil && *req.WorkflowEngine != "" {
+		if r, ok := s.engines[*req.WorkflowEngine]; ok {
+			return r
+		}
+		return nil
+	}
+	if len(s.engines) == 1 {
+		for _, r := range s.engines {
+			return r
+		}
+	}
+	return nil
 }
 
 // --- StrictServerInterface ---
 
 func (s *WESServer) ListRuns(ctx context.Context, req generated_wes.ListRunsRequestObject) (generated_wes.ListRunsResponseObject, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	runIDs := make([]string, 0, len(s.runs))
-	for runID := range s.runs {
-		runIDs = append(runIDs, runID)
+	records, err := s.db.ListAll()
+	if err != nil {
+		return nil, fmt.Errorf("failed to list runs: %w", err)
 	}
-	sort.Strings(runIDs)
 
-	items := make([]generated_wes.RunListResponse_Runs_Item, 0, len(runIDs))
-	for _, runID := range runIDs {
-		run := s.runs[runID]
-		var rs generated_wes.RunStatus
-		if run != nil {
-			rs = *run
-		}
+	ids := make([]string, 0, len(records))
+	byID := make(map[string]dbi.RunRecord, len(records))
+	for _, rec := range records {
+		ids = append(ids, rec.ID)
+		byID[rec.ID] = rec
+	}
+	sort.Strings(ids)
+
+	items := make([]generated_wes.RunListResponse_Runs_Item, 0, len(ids))
+	for _, id := range ids {
+		rec := byID[id]
+		state := rec.State
+		rs := generated_wes.RunStatus{RunId: rec.ID, State: &state}
 		item := generated_wes.RunListResponse_Runs_Item{}
 		if err := item.FromRunStatus(rs); err != nil {
 			return nil, fmt.Errorf("failed to wrap run status: %w", err)
@@ -121,9 +145,7 @@ func (s *WESServer) ListRuns(ctx context.Context, req generated_wes.ListRunsRequ
 		items = append(items, item)
 	}
 
-	resp := generated_wes.ListRuns200JSONResponse{
-		Runs: &items,
-	}
+	resp := generated_wes.ListRuns200JSONResponse{Runs: &items}
 	return resp, nil
 }
 
@@ -158,253 +180,111 @@ func (s *WESServer) RunWorkflow(ctx context.Context, req generated_wes.RunWorkfl
 		return runWorkflowBadRequest("workflow_engine_parameters must be a JSON object with string values"), nil
 	}
 
-	s.mu.Lock()
-
-	runID := s.nextRunID()
-	state := generated_wes.INITIALIZING
-	workflowEngine := formValue(form.Value, "workflow_engine")
-	workflowEngineVersion := formValue(form.Value, "workflow_engine_version")
-	workflowRequest := &generated_wes.RunRequest{
+	runRequest := generated_wes.RunRequest{
 		WorkflowType:        workflowType,
 		WorkflowTypeVersion: workflowTypeVersion,
 		WorkflowUrl:         workflowURL,
 	}
 	if workflowParams != nil {
-		workflowRequest.WorkflowParams = &workflowParams
+		runRequest.WorkflowParams = &workflowParams
 	}
 	if tags != nil {
-		workflowRequest.Tags = &tags
+		runRequest.Tags = &tags
 	}
 	if engineParameters != nil {
-		workflowRequest.WorkflowEngineParameters = &engineParameters
+		runRequest.WorkflowEngineParameters = &engineParameters
 	}
-	if workflowEngine != "" {
-		workflowRequest.WorkflowEngine = &workflowEngine
+	if workflowEngine := formValue(form.Value, "workflow_engine"); workflowEngine != "" {
+		runRequest.WorkflowEngine = &workflowEngine
 	}
-	if workflowEngineVersion != "" {
-		workflowRequest.WorkflowEngineVersion = &workflowEngineVersion
-	}
-
-	run := &generated_wes.RunStatus{
-		RunId: runID,
-		State: &state,
+	if workflowEngineVersion := formValue(form.Value, "workflow_engine_version"); workflowEngineVersion != "" {
+		runRequest.WorkflowEngineVersion = &workflowEngineVersion
 	}
 
-	s.runs[runID] = run
-	s.requests[runID] = workflowRequest
-	s.mu.Unlock()
-
-	// The run is recorded and the HTTP response returns the new run id
-	// immediately. A background goroutine submits the run to its runner and
-	// polls the runner's backend for completion, updating the run's state.
-	s.dispatch(runID, workflowRequest)
+	// Record the run in the database (source of truth) and return its id
+	// immediately. Submission to the runner and polling for completion are
+	// handled by the single background watcher.
+	runID, err := s.db.AddRun(runRequest, engineName(&runRequest))
+	if err != nil {
+		return nil, fmt.Errorf("failed to store run: %w", err)
+	}
 
 	return generated_wes.RunWorkflow200JSONResponse(generated_wes.RunId{RunId: &runID}), nil
 }
 
-// dispatch submits a run to its runner and polls the runner's backend until the
-// task reaches a terminal state, updating the run's state in the table. It runs
-// in a goroutine so the HTTP response returns the run id immediately.
-func (s *WESServer) dispatch(runID string, req *generated_wes.RunRequest) {
-	if s.tes == nil {
-		// No TES endpoint configured: nothing to dispatch to.
-		return
+// engineName returns the engine name to record for a run request. It is the
+// explicitly requested engine, or empty when the run must be resolved to the
+// sole configured engine by the watcher.
+func engineName(req *generated_wes.RunRequest) string {
+	if req.WorkflowEngine != nil {
+		return *req.WorkflowEngine
 	}
-	go s.runDispatch(runID, req)
+	return ""
 }
 
-func (s *WESServer) runDispatch(runID string, req *generated_wes.RunRequest) {
-	runner := s.selectRunner(req)
-	if runner == nil {
-		s.setState(runID, generated_wes.SYSTEMERROR)
-		return
-	}
-
-	// Submit the task to the runner's backend.
-	tesTaskID, err := runner.RunTask(*req)
+func (s *WESServer) GetRunStatus(ctx context.Context, req generated_wes.GetRunStatusRequestObject) (generated_wes.GetRunStatusResponseObject, error) {
+	rec, err := s.db.GetRun(req.RunId)
 	if err != nil {
-		s.setState(runID, generated_wes.SYSTEMERROR)
-		return
+		return generated_wes.GetRunStatus404JSONResponse(notFound("run not found")), nil
 	}
-
-	// Record the backend task id and track it to completion.
-	s.mu.Lock()
-	s.tesTaskIDs[runID] = tesTaskID
-	s.mu.Unlock()
-	s.pollToTerminal(runID, tesTaskID)
-}
-
-// selectRunner picks the runner for a run by name (workflow_engine), falling back
-// to the sole configured engine. Returns nil when no engine is configured.
-func (s *WESServer) selectRunner(req *generated_wes.RunRequest) runner.Runner {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	if req.WorkflowEngine != nil && *req.WorkflowEngine != "" {
-		if r, ok := s.engines[*req.WorkflowEngine]; ok {
-			return r
-		}
-		return nil
-	}
-	if len(s.engines) == 1 {
-		for _, r := range s.engines {
-			return r
-		}
-	}
-	return nil
-}
-
-// pollToTerminal polls the TES task until it reaches a terminal state, mapping
-// each observed status to the run's WES state. Exponential backoff starts at
-// poll.Initial and doubles up to poll.Max. Cancellation (ctx) stops the loop.
-func (s *WESServer) pollToTerminal(runID, tesTaskID string) {
-	ctx := s.pollCtx
-	interval := s.poll.Initial
-
-	for {
-		pollCtx, cancel := context.WithTimeout(ctx, s.poll.Max)
-		status, err := s.tes.GetTask(pollCtx, tesTaskID)
-		cancel()
-
-		if err == nil {
-			wesState := mapTESStatus(status.Status)
-			s.setState(runID, wesState)
-			if tesclient.IsTerminal(status.Status) {
-				return
-			}
-		}
-
-		// Either a transient poll error or we have not yet reached a terminal
-		// state: back off and retry, unless the loop is cancelled.
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(interval):
-			if err == nil {
-				interval *= 2
-				if s.poll.Max > 0 && interval > s.poll.Max {
-					interval = s.poll.Max
-				}
-			}
-		}
-	}
-}
-
-// setState records a run's new state.
-func (s *WESServer) setState(runID string, state generated_wes.State) {
-	s.mu.Lock()
-	if run, ok := s.runs[runID]; ok {
-		run.State = &state
-	}
-	s.mu.Unlock()
-}
-
-// mapTESStatus maps a GA4GH TES task status to the equivalent WES run state.
-func mapTESStatus(tes string) generated_wes.State {
-	switch tes {
-	case tesclient.StatusComplete:
-		return generated_wes.COMPLETE
-	case tesclient.StatusExecutorErr:
-		return generated_wes.EXECUTORERROR
-	case tesclient.StatusSystemErr:
-		return generated_wes.SYSTEMERROR
-	case tesclient.StatusCanceled, tesclient.StatusCanceling:
-		return generated_wes.CANCELED
-	case tesclient.StatusPreempted:
-		return generated_wes.PREEMPTED
-	case tesclient.StatusPaused:
-		return generated_wes.PAUSED
-	case tesclient.StatusQueued:
-		return generated_wes.QUEUED
-	case tesclient.StatusRunning:
-		return generated_wes.RUNNING
-	default:
-		return generated_wes.UNKNOWN
-	}
+	state := rec.State
+	return generated_wes.GetRunStatus200JSONResponse(generated_wes.RunStatus{RunId: rec.ID, State: &state}), nil
 }
 
 func (s *WESServer) GetRunLog(ctx context.Context, req generated_wes.GetRunLogRequestObject) (generated_wes.GetRunLogResponseObject, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	run, ok := s.runs[req.RunId]
-	if !ok {
+	rec, err := s.db.GetRun(req.RunId)
+	if err != nil {
 		return generated_wes.GetRunLog404JSONResponse(notFound("run not found")), nil
 	}
 
-	tasks := s.tasks[req.RunId]
-	taskLogs := make([]generated_wes.RunLog_TaskLogs_Item, 0, len(tasks))
-	for _, task := range tasks {
-		item := generated_wes.RunLog_TaskLogs_Item{}
-		if err := item.FromTaskLog(task); err != nil {
-			return nil, fmt.Errorf("failed to wrap task log: %w", err)
-		}
-		taskLogs = append(taskLogs, item)
-	}
-
+	state := rec.State
+	taskLogs := []generated_wes.RunLog_TaskLogs_Item{}
+	request := rec.Request
 	return generated_wes.GetRunLog200JSONResponse(generated_wes.RunLog{
-		RunId:    &run.RunId,
-		State:    run.State,
-		Request:  s.requests[req.RunId],
+		RunId:    &rec.ID,
+		State:    &state,
+		Request:  &request,
 		TaskLogs: &taskLogs,
 	}), nil
 }
 
 func (s *WESServer) CancelRun(ctx context.Context, req generated_wes.CancelRunRequestObject) (generated_wes.CancelRunResponseObject, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	run, ok := s.runs[req.RunId]
-	if !ok {
+	rec, err := s.db.GetRun(req.RunId)
+	if err != nil {
 		return generated_wes.CancelRun404JSONResponse(notFound("run not found")), nil
 	}
 
-	state := generated_wes.CANCELING
-	run.State = &state
-
-	return generated_wes.CancelRun200JSONResponse(generated_wes.RunId{RunId: &run.RunId}), nil
-}
-
-func (s *WESServer) GetRunStatus(ctx context.Context, req generated_wes.GetRunStatusRequestObject) (generated_wes.GetRunStatusResponseObject, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	run, ok := s.runs[req.RunId]
-	if !ok {
-		return generated_wes.GetRunStatus404JSONResponse(notFound("run not found")), nil
+	// A terminal run cannot be cancelled; it is already in its final state, so
+	// just return it unchanged.
+	if dbi.IsTerminalState(rec.State) {
+		return generated_wes.CancelRun200JSONResponse(generated_wes.RunId{RunId: &rec.ID}), nil
 	}
 
-	return generated_wes.GetRunStatus200JSONResponse(*run), nil
+	// Mark the run CANCELING. The background watcher completes the transition
+	// to CANCELED (no backend cancellation is issued).
+	if err := s.db.UpdateRunState(req.RunId, generated_wes.CANCELING); err != nil {
+		return nil, fmt.Errorf("failed to cancel run: %w", err)
+	}
+
+	return generated_wes.CancelRun200JSONResponse(generated_wes.RunId{RunId: &rec.ID}), nil
 }
 
 func (s *WESServer) ListTasks(ctx context.Context, req generated_wes.ListTasksRequestObject) (generated_wes.ListTasksResponseObject, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	_, ok := s.runs[req.RunId]
-	if !ok {
+	if _, err := s.db.GetRun(req.RunId); err != nil {
 		return generated_wes.ListTasks404JSONResponse(notFound("run not found")), nil
 	}
 
-	tasks := s.tasks[req.RunId]
+	// Per-task logs are out of scope; runs are tracked as a single unit.
+	tasks := []generated_wes.TaskLog{}
 	return generated_wes.ListTasks200JSONResponse(generated_wes.TaskListResponse{TaskLogs: &tasks}), nil
 }
 
 func (s *WESServer) GetTask(ctx context.Context, req generated_wes.GetTaskRequestObject) (generated_wes.GetTaskResponseObject, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	_, ok := s.runs[req.RunId]
-	if !ok {
+	if _, err := s.db.GetRun(req.RunId); err != nil {
 		return generated_wes.GetTask404JSONResponse(notFound("run not found")), nil
 	}
 
-	for _, task := range s.tasks[req.RunId] {
-		if task.Id == req.TaskId || task.Name == req.TaskId {
-			return generated_wes.GetTask200JSONResponse(task), nil
-		}
-	}
-
+	// Per-task logs are out of scope.
 	return generated_wes.GetTask404JSONResponse(notFound("task not found")), nil
 }
 

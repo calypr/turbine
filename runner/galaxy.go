@@ -26,8 +26,20 @@ func (r *GalaxyRunner) RunTask(task wes.RunRequest) (string, error) {
 	return "", fmt.Errorf("galaxy runner: RunTask not implemented")
 }
 
+// Status implements [Runner]. Not yet implemented.
+func (r *GalaxyRunner) Status(backendID string) (wes.State, error) {
+	return wes.UNKNOWN, fmt.Errorf("galaxy runner: Status not implemented")
+}
+
 func (r *GalaxyRunner) Version() string {
 	return r.VersionString
+}
+
+// SetVersion overrides the advertised Galaxy version.
+func (r *GalaxyRunner) SetVersion(v string) {
+	if v != "" {
+		r.VersionString = v
+	}
 }
 
 func (r *GalaxyRunner) Setup() error {
