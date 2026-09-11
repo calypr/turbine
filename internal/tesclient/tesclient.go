@@ -1,3 +1,5 @@
+package tesclient
+
 // Package tesclient is a minimal, hand-rolled client for the GA4GH Task
 // Execution Service (TES) v1 API. It talks to a Funnel server (or any TES
 // implementation) over HTTP and is intentionally small: it can submit a single
@@ -8,7 +10,6 @@
 // and response types below are a minimal subset of the v1 schema, shaped to the
 // fields Turbine emits for a single top-level task. Field names use the
 // GA4GH "camelCase" JSON tags (e.g. "ignoreError", "mountPath").
-package tesclient
 
 import (
 	"bytes"
