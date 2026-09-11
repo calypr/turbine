@@ -65,12 +65,12 @@ S2_PASSWORD="${S2_PASSWORD:-s2pass}"
 S2_BUCKET="${S2_BUCKET:-funnel}"
 S2_ROOT="${S2_ROOT:-${S2_WORKDIR}/data}"
 
-S2_REPO="${S2_REPO:-https://github.com/kellrott/s2}"
+S2_REPO="${S2_REPO:-https://github.com/mojatter/s2}"
 # Pinned to the kellrott/s2 fork head that contains the minio-go SigV4 fix
 # (upstream PR mojatter/s2#204): "Header parsing change to improve
 # compatibility with minio-go client library" (+ regression test). Override
 # S2_COMMIT / S2_REPO to build a different revision.
-S2_COMMIT="${S2_COMMIT:-5be530006e81201bb6bbebe5fccf5aa5ddb65ddf}"
+S2_COMMIT="${S2_COMMIT:-latest}"
 S2_SRC="${S2_SRC:-${S2_WORKDIR}/src}"
 S2_BUILD="${S2_BUILD:-}"
 S2_CONSOLE="${S2_CONSOLE:-0}"

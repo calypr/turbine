@@ -4,15 +4,9 @@ server: http://localhost:8080
 # tes_server: URL of the GA4GH Task Execution Service (Funnel) that engine
 # runners dispatch their tasks to; reused as the TES_ENDPOINT handed to the
 # runner image. Empty disables dispatch (runs are recorded but not submitted).
-tes_server: http://host.docker.internal:8000
+tes_server: http://127.0.0.1:8000
 
 engines:
   nextflow:
     nextflow:
-      image: nextflow/nextflow:latest
-  sprocket:
-    sprocket:
-      image: sprocket/sprocket:latest
-  snakemake:
-    snakemake:
-      image: snakemake/snakemake:latest
+      image: quay.io/calypr/turbine-nextflow:local

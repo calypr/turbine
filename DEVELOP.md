@@ -17,14 +17,15 @@ together, what is not yet built, and how to run the tests.
 ## Current state in one paragraph
 
 Turbine is a **working WES control plane**: it serves the full WES HTTP surface
-(submit / list / status / log / cancel / service-info) over an in-memory store, and
-its CLI (`serve` / `submit` / `list` / `engines`) talks to it end-to-end. The
-**pluggable runner seam is wired but not yet executed** — the server registers
-runners and advertises them in `service-info`, but a submitted run is only ever
-recorded as `INITIALIZING`; it is never dispatched to a runner. The two mature,
-tested pieces are the **runner images** (`echo`, `nextflow`) and the
-**funnel/s2 test harness**. The biggest open work items are the
-**WES→TES dispatch bridge** and **persistence** (see
+(submit / list / status / log / cancel / service-info) over a pluggable
+`dbi.Database` (in-memory today), and its CLI (`serve` / `submit` / `list` /
+`engines`) talks to it end-to-end. A submitted run is recorded, then a single
+background **watcher** dispatches it to its `runner.Runner` (`RunTask`) and polls
+the backend (`Status`) to a terminal state. The **Nextflow runner** is fully
+implemented; **Snakemake, Sprocket, Cromwell, and Galaxy are still stubs**. The
+mature, tested pieces are the **runner images** (`echo`, `nextflow`) and the
+**funnel/s2 test harness**. The remaining work is the four stub runners,
+config-driven wiring, and a Postgres backend (see
 [§2](#2-major-development-tasks-still-to-be-done)).
 
 ---
@@ -33,8 +34,9 @@ tested pieces are the **runner images** (`echo`, `nextflow`) and the
 
 Turbine is a single Go module (`github.com/calypr/turbine`) that builds one
 `turbine` binary. The HTTP surface is **generated** from the canonical GA4GH
-OpenAPI spec (oapi-codegen → `apigen/`); the business logic is a small in-memory
-store. There is no persistence yet.
+OpenAPI spec (oapi-codegen → `apigen/`); the business logic is a small handler
+layer over a pluggable `dbi.Database` (in-memory today) plus a single background
+watcher that dispatches runs to their runner and polls to completion.
 
 ```mermaid
 flowchart LR
@@ -43,8 +45,8 @@ flowchart LR
     end
     subgraph Turbine["Turbine (WES server, :9080)"]
         API["Generated WES handlers<br/>(apigen/server/wes)"]
-        S["WESServer<br/>in-memory store"]
-        R["runner.Runner<br/>(stub today)"]
+        S["WESServer + Watcher<br/>(dbi.Database store)"]
+        R["runner.Runner<br/>(nextflow + 4 stubs)"]
     end
     subgraph Backend["Funnel (TES server, :8000)"]
         F["local compute driver<br/>(host docker CLI)"]
@@ -54,7 +56,7 @@ flowchart LR
 
     CLI -->|POST /ga4gh/wes/v1/runs| API
     API --> S
-    S -.->|dispatch — NOT YET| R
+    S -->|RunTask + poll Status| R
     R -->|single top-level TES task| F
     Runner -->|per-step TES tasks| F
     F -->|s3:// I/O| S2
@@ -65,11 +67,14 @@ flowchart LR
 | Path | What it is |
 |------|------------|
 | `main.go` | Entrypoint → `cmd.RootCmd.Execute()`. |
-| `cmd/` | Cobra CLI. `root.go` registers subcommands + the persistent `--server` flag; `server/main.go` = `serve` (loads config, mounts the generated WES handler on Fiber v3 at `/ga4gh/wes/v1`, listens on `:9080`); `submit/main.go`, `list/main.go`, `engines/main.go`. |
-| `server/wes_server.go` | `WESServer` — the in-memory store (`runs` / `tasks` / `requests` maps + `sync.RWMutex`) and all WES business logic. Writes two states: `INITIALIZING` (on submit) and `CANCELING` (on cancel). |
+| `cmd/` | Cobra CLI. `root.go` registers subcommands + the persistent `--server` flag; `server/main.go` = `serve` (loads config, opens the `dbi.Database`, builds the `WESServer`, starts the watcher, mounts the generated WES handler on Fiber v3 at `/ga4gh/wes/v1`, listens on `:9080`); `submit/main.go`, `list/main.go`, `engines/main.go`. |
+| `server/wes_server.go` | `WESServer` — the WES handler implementation (reads/writes run state through `dbi.Database` + the runner `engines` map). Persists `INITIALIZING` (on submit) and `CANCELING` (on cancel). |
+| `server/watcher.go` | `Watcher` — the single background goroutine that submits unsubmitted runs (`runner.RunTask`) and polls their `Status` with per-run exponential backoff; finalizes `CANCELING → CANCELED`. |
 | `server/runner_setup.go` | `SetupRunners(cfg)` — registers one `runner.Runner` per configured engine, selecting the runner by which sub-config is set (priority `nextflow` > `galaxy` > `cromwell` > `sprocket` > `snakemake`). |
-| `runner/` | The `Runner` interface and five **stub** implementations. |
-| `config/base.go`, `default_config.yaml` | Config structs and the example config file. |
+| `runner/` | The `Runner` interface; `nextflow.go` is the **working** engine runner; `galaxy.go` / `cromwell.go` / `snakemake.go` / `sproket.go` (filename typo) are stubs; `status.go` maps TES→WES states. |
+| `dbi/` | `Database` interface (`interface.go`) + the in-memory impl (`memory.go`) — the persistence seam. `StartDatabase` returns `nil` when no backend is configured so the caller falls back to memory. |
+| `internal/tesclient` | Minimal hand-rolled GA4GH **TES** client (`CreateTask` / `GetTask`) the engine runners use to talk to Funnel. Deliberately not generated. |
+| `config/base.go`, `default_config.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. |
 | `apigen/` | **Generated** OpenAPI bindings (`server/wes/wes.gen.go`, `client/wes/wes.gen.go`) + codegen configs. **Committed and tracked — do not hand-edit or gitignore.** |
 | `internal/wesclient` | Thin wrapper over the generated client (`NewClient`, `APIPath = /ga4gh/wes/v1`) so the CLI subcommands don't import `cmd`. |
 | `runners/` | Runner **images** (Dockerfile + entrypoint + README). `echo` and `nextflow` are complete; `snakemake`, `sprocket`, `cromwell`, `galaxy` are README-only stubs. |
@@ -83,14 +88,21 @@ The pluggable runner contract is intentionally small (`runner/interface.go`):
 ```go
 type Runner interface {
     Setup() error
-    RunTask(task generated_wes.RunRequest) error
+    // RunTask executes the run via the runner's backend and returns the
+    // backend's task id (e.g. the TES task id). The watcher stores it and
+    // later polls Status.
+    RunTask(task generated_wes.RunRequest) (string, error)
+    // Status reports the WES state for the run identified by backendID.
+    Status(backendID string) (generated_wes.State, error)
     Version() string
+    SetVersion(v string)
 }
 ```
 
-- `Setup()` — run once at registration (wiring/health).
-- `RunTask(task)` — execute a WES `RunRequest` via the runner's backend.
-- `Version()` — feeds the `service-info` `WorkflowEngineVersions`.
+- `Setup()` — run once at registration (wiring/health; Nextflow validates it has an image + TES endpoint).
+- `RunTask(task)` — execute a WES `RunRequest` via the runner's backend; returns the backend task id the watcher polls.
+- `Status(backendID)` — report the current WES state for a submitted run (safe to call repeatedly).
+- `Version()` / `SetVersion(v)` — the version fed to / overridden for the `service-info` `WorkflowEngineVersions`.
 
 There are two **flavors** of runner:
 
@@ -107,8 +119,9 @@ There are two **flavors** of runner:
 ```go
 type Config struct {
     Server    string                   `json:"server"`      // IP:port of the server
-    TesServer string                   `json:"tes_server"`  // URL of the TES server
+    TesServer string                   `json:"tes_server"`  // URL of the TES server (engine runners' TES_ENDPOINT)
     Engines   map[string]EngineConfig  `json:"engines"`
+    Database  DatabaseConfig           `json:"database"`    // memory | postgres (empty = in-memory fallback)
 }
 
 type EngineConfig struct {
@@ -124,8 +137,10 @@ type EngineConfig struct {
 
 Config is loaded from a YAML file (`--config` flag, else `$TURBINE_CONFIG`; empty ⇒
 no engines). Engine runners carry an `image`; proxy runners carry a `server` URL.
-`default_config.yaml` shows the nesting: each engine nests its sub-config one level
-deeper under its own key, e.g. `engines.nextflow.nextflow.image`.
+The `database` block selects the persistence backend (`memory` or `postgres`);
+when unset, `cmd/server` falls back to `dbi.NewMemory()`. `default_config.yaml`
+shows the nesting: each engine nests its sub-config one level deeper under its own
+key, e.g. `engines.nextflow.nextflow.image`.
 
 ---
 
@@ -136,23 +151,25 @@ source so a contributor can start immediately.
 
 | # | Task | Status | Evidence / where to start |
 |---|------|--------|---------------------------|
-| 1 | **WES→TES dispatch bridge** — turn `POST /ga4gh/wes/v1/runs` into the documented `tesTask` and invoke a runner | **NOT STARTED** | `server/wes_server.go::RunWorkflow` stores the run as `INITIALIZING` and **never calls `engines[name].RunTask`**. This is the single biggest gap. |
-| 2 | **Implement `Runner.RunTask`** — replace the stubs | **NOT STARTED** | `RunTask` `panic("unimplemented")` in all five `runner/*.go`; `Setup` is a no-op in four and `panic`s in `nextflow.go`. |
-| 3 | **Multi-engine routing** — pick the right runner per run | **PARTIAL** | `SetupRunners` (`server/runner_setup.go`) + `GetServiceInfo` *advertise* engines, but there is no per-run routing/selection, and `RunWorkflow` doesn't dispatch. |
-| 4 | **Honor config in runners** — use `image`/`server`/`version`/`TesServer` | **PARTIAL** | `config/base.go` fields are parsed but ignored: constructors hardcode `VersionString: "latest"` (`runner/nextflow.go`), and `EngineConfig.Version`, `Config.TesServer`, and `EngineConfig.Proxy` are unused (`runner_setup.go` has no `Proxy` branch). |
-| 5 | **New runners** — Snakemake, Sprocket (engine); Cromwell, Galaxy (proxy) | **NOT STARTED** | `runners/{snakemake,sprocket,cromwell,galaxy}/` are README-only (each README says "Status: stub — not yet implemented"). No Dockerfile/entrypoint yet. |
-| 6 | **Database interface** — abstract storage for requests + job history | **NOT STARTED** | No storage abstraction; `server/wes_server.go` is in-memory maps only. |
-| 7 | **Postgres backend** — implement that interface | **NOT STARTED** | Nothing exists yet (superset of #6). |
-| 8 | **Hygiene / loose ends** | **PARTIAL** | Filename typo `runner/sproket.go` (type/ctor are `Sprocket*`); `Makefile` references non-existent `tests/endpoints` (`test-unit` exclusion) and `scripts/run_coverage.sh` (`coverage*` targets). |
+| 1 | **WES→TES dispatch bridge** — turn `POST /ga4gh/wes/v1/runs` into a backend task and drive it to completion | **DONE** | `server/watcher.go` submits via `runner.RunTask`, stores the `BackendID`, then polls `runner.Status`; `RunWorkflow` (`server/wes_server.go`) records the run and returns the id. |
+| 2 | **Implement `Runner.RunTask`** — replace the stubs | **PARTIAL** | `runner/nextflow.go` is fully implemented (builds a top-level TES task, `Status` via `GetTask` + `MapTESStatus`). `galaxy` / `cromwell` / `snakemake` / `sprocket` return `"not implemented"` errors. |
+| 3 | **Multi-engine routing** — pick the right runner per run | **DONE** | `WESServer.engineFor` / `Watcher.engineFor` resolve the requested engine (or the sole configured one); `RunWorkflow` records the chosen `EngineName` on the run. |
+| 4 | **Honor config in runners** — use `image`/`server`/`version`/`TesServer` | **PARTIAL** | Nextflow consumes `image` + `TesServer` + `version`. The four stubs ignore their `server`/`image`; `SetupRunners` has **no `Proxy` branch**, and `runner_setup.go` still sets versions with a `switch r.(type)` instead of `Runner.SetVersion`. |
+| 5 | **New runners** — Snakemake, Sprocket (engine); Cromwell, Galaxy (proxy) | **NOT STARTED** | `runners/{snakemake,sprocket,cromwell,galaxy}/` are README-only (each says "Status: stub — not yet implemented"). No Dockerfile/entrypoint yet. |
+| 6 | **Database interface** — abstract storage for requests + job history | **DONE** | `dbi/interface.go` defines `Database`; `dbi/memory.go` is the working in-memory impl; `StartDatabase` + the `cmd/server` fallback wire it in. |
+| 7 | **Postgres backend** — implement that interface | **NOT STARTED** | `config.PostgresConfig{DSN}` is defined but unused: `StartDatabase` returns `nil` (→ memory) for everything except `memory`. Implement `Database` over Postgres. |
+| 8 | **Hygiene / loose ends** | **PARTIAL** | Filename typo `runner/sproket.go` (type/ctor are `Sprocket*`); `Makefile` references non-existent `tests/endpoints` (`test-unit` exclusion) and `scripts/run_coverage.sh` (`coverage*` targets); `internal/version` LDFLAGS target isn't in-tree (harmless no-op). |
 
 ### Priority order
 
-Work top-down: **#1 → #2 → #3** are one continuous thread (a run actually executes
-once the bridge calls a real `RunTask` and routing picks the right engine). **#4**
-lets runners be driven by config. **#5** multiplies that across engines.
-**#6/#7** add durability. Start with the **echo runner** as the first real
-execution target because it needs no TES backend — it is the cheapest path to
-proving the dispatch bridge end-to-end.
+The dispatch path end-to-end (run → `RunTask` → `Status` → terminal) **works for
+Nextflow**. The remaining thread is **breadth**: **#5 implement the four stub
+runners**, and **#4 finish config wiring** (add the `Proxy` branch, have the
+proxy runners use their `server`, and switch `runner_setup.go` to
+`Runner.SetVersion`). Then **#7** adds a Postgres `Database` (superset of #6). Start
+with a stub runner as the first execution target: the **echo runner** is the
+cheapest (no TES backend) and `nextflow` is the full Funnel + S2 reference. Clean
+up **#8** opportunistically.
 
 ### Building a new runner (from the `nextflow` template)
 
@@ -284,6 +301,101 @@ Useful when driving the backend by hand or debugging.
 | `make s2` (= `make s2-ensure`) | Build `s2-server` from source (or use `S2_BUILD`). |
 | `make s2-run` / `make s2-start` / `make s2-stop` | Run foreground / start background (+ PID) / stop. |
 | `make s2-status` / `make s2-clean` | Report whether `:9000` is up / stop + remove `.s2`. |
+
+### Running Turbine manually against a local S2 + Funnel
+
+This is the debugging loop: bring up the TES backend by hand, then point a
+real Turbine server at it and drive a run from the CLI. It is the same stack the
+runner harness uses, but you keep Turbine and the backend alive yourself so you
+can watch each side.
+
+**Ports (host loopback):** S2 S3 `:9000` (console `:9001` opt-in) · Funnel
+HTTP/TES `:8000` · Funnel gRPC `:9090` · Turbine WES `:9080`.
+
+**1. Bring up S2** (only needed for `s3://` task I/O — skip with `S3_ENABLED=0`):
+
+```bash
+make s2          # build/locate s2-server (idempotent; reuses .s2/bin)
+make s2-start    # start in background on :9000, wait until ready, record PID
+make s2-status   # confirm :9000 is up (exit 0 when ready)
+```
+
+**2. Bring up Funnel** natively (host process; its `local` driver shells out to
+the host `docker` CLI for step containers):
+
+```bash
+make funnel       # ensure a Funnel binary exists (default: fetch v0.11.14)
+make funnel-run   # runs in the FOREGROUND; auto-starts S2 if not already up
+```
+
+`funnel-run` generates `.funnel/funnel.config.yaml` (local compute driver, bolt
+DB, and — when `S3_ENABLED=1` — a `GenericS3` backend pointed at S2 on
+`127.0.0.1:9000`). It blocks, so run it in its own terminal and leave it running.
+Verify it answers:
+
+```bash
+curl -s http://127.0.0.1:8000/ga4gh/tes/v1/service-info   # Funnel service-info
+```
+
+**3. Point Turbine at Funnel and run it.** A run only dispatches if the config
+names an engine and a `tes_server`, so you must supply one — `serve` with no
+config starts with no engines. Start from `default_config.yaml`; the one field
+that matters for a host-side run is `tes_server`:
+
+```yaml
+tes_server: http://127.0.0.1:8000        # Funnel as seen from the HOST
+engines:
+  nextflow:
+    nextflow:
+      image: quay.io/calypr/turbine-nextflow:local
+```
+
+```bash
+make build
+./turbine serve --config ./manual.yaml    # or: TURBINE_CONFIG=./manual.yaml make serve
+# listens on :9080, mounts /ga4gh/wes/v1
+```
+
+> **`tes_server` is dual-use.** It is the URL Turbine (on the host) submits its
+> top-level TES task to, **and** the `TES_ENDPOINT` handed to the runner image.
+> On the host that is `127.0.0.1:8000`; but a runner image inside a container
+> reaches the host Funnel via `host.docker.internal:8000`. `default_config.yaml`
+> uses the latter form for exactly this reason. If a run shows up in Funnel but
+> the runner image's per-step tasks fail to connect, the cause is this
+> host-vs-container URL — adjust `tes_server` to what both sides can reach.
+
+To check for Turnbine WES endpoint
+```bash
+curl -s http://localhost:9080/ga4gh/wes/v1/service-info   # Turbine service-info
+```
+
+**4. Submit a run and watch it progress:**
+
+```bash
+./turbine submit \
+  --workflow-type CWL --workflow-type-version v1.2 \
+  --workflow-url http://127.0.0.1:8000/<path>/workflow.cwl \
+  --workflow-engine nextflow \
+  --workflow-params '{"param":"value"}'
+
+./turbine list          # poll run state
+./turbine engines       # service-info: advertised engines + versions
+```
+
+Submit returns a run id immediately; the background watcher in
+`server/watcher.go` then submits it to Funnel and polls it to a terminal state.
+Cross-check the same run on the Funnel side (`GET /ga4gh/tes/v1/tasks/<id>` on
+`:8000`) to see the backend's view.
+
+**5. Teardown** (reverse order):
+
+```bash
+# Ctrl-C the Turbine server, then:
+make funnel-clean       # stop S2 + remove .funnel
+# or, granularly:
+make s2-stop            # stop the background S2
+make s2-clean           # remove .s2
+```
 
 ### Useful env overrides (all optional)
 
