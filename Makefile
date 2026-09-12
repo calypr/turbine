@@ -333,10 +333,18 @@ runner-nextflow:
 	  "$(RUNNER_NF_DIR)"; \
 	echo "Built $(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)"
 
+# End-to-end test: the runner pulls a Nextflow pipeline (s3://) and its input
+# file (s3://) from the local S2 S3 server, runs the checksum pipeline through
+# the TES executor against local Funnel, and asserts the emitted checksums match
+# the precomputed digests of the uploaded input. The image is built on demand
+# (rebuild it with 'make runner-nextflow' after changing the Dockerfile/entrypoint).
 .PHONY: runner-nextflow-local
 runner-nextflow-local:
 	@set -euo pipefail; \
-	echo "Running Nextflow runner end-to-end against a local Funnel TES server..."; \
+	if ! docker image inspect "$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" >/dev/null 2>&1; then \
+	  $(MAKE) runner-nextflow; \
+	fi; \
+	echo "Running Nextflow runner end-to-end (S3 pipeline + input) against a local Funnel TES server..."; \
 	$(S3_ENV) \
 	RUNNER_IMAGE="$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" \
 	RUNNER_TEST_WORKSPACE="$(RUNNER_TEST_WORKSPACE)" \

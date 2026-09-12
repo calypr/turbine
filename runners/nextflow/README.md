@@ -64,10 +64,10 @@ docker run --rm \
 | Variable                | Required | Default                   | Description                                                                                          |
 | ----------------------- | -------- | ------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `TES_ENDPOINT`          | **yes**  | —                         | TES/Funnel base URL, **no trailing slash** (e.g. `http://127.0.0.1:8000`)                             |
-| `WORKFLOW_URL`          | **yes**  | —                         | Git URL or local path to a Nextflow pipeline repo (must contain a `main.nf`)                          |
+| `WORKFLOW_URL`          | **yes**  | —                         | Git URL, local path, or `s3://` URL of a Nextflow pipeline (must contain a `main.nf`)                 |
 | `WORKFLOW_REVISION`     | no       | repo default              | Branch / tag / commit to run                                                                           |
-| `WORKFLOW_PARAMS`       | no       | —                         | JSON object string of Nextflow params; written to a temp file and passed via `--params-file`          |
-| `WORKFLOW_PARAMS_FILE`  | no       | —                         | Path to an existing params file (takes precedence over `WORKFLOW_PARAMS`)                              |
+| `WORKFLOW_PARAMS`       | no       | —                         | JSON object string of Nextflow params. Rendered into a `params { ... }` block in the runtime config (Nextflow 25.10's `--params-file`/`--params` don't apply reliably). Any `s3://` string value is staged locally first (see `NXF_S3_*`) and the local path substituted in                          |
+| `WORKFLOW_PARAMS_FILE`  | no       | —                         | Path to an existing params file (JSON; takes precedence over `WORKFLOW_PARAMS`)                          |
 | `TES_POLL_INTERVAL`     | no       | `5s`                      | nf-ga4gh task poll interval                                                                            |
 | `TES_TIMEOUT`           | no       | `10`                      | nf-ga4gh HTTP timeout (seconds)                                                                        |
 | `TES_AUTH_MODE`         | no       | —                         | `bearer` \| `basic` (omit for no auth)                                                                 |
@@ -76,6 +76,10 @@ docker run --rm \
 | `TES_BASIC_PASS`        | no       | —                         | Basic password (required when `TES_AUTH_MODE=basic`)                                                   |
 | `NXF_WORK`              | no       | `/nf-work`                | Shared work directory (bind-mount a location the TES/Funnel worker can also reach)                     |
 | `NXF_OUT`               | no       | `/nf-out`                 | Pipeline output directory (`-outdir`)                                                                  |
+| `NXF_S3_ENDPOINT`       | no       | —                         | S3-compatible endpoint (e.g. `http://host:9000`). When a `WORKFLOW_URL` or `WORKFLOW_PARAMS` value is an `s3://` URL, the entrypoint stages it locally via boto3 (path-style addressing) using these credentials — Nextflow never sees the `s3://` URL |
+| `NXF_S3_ACCESS_KEY`     | no       | —                         | S3 access key id used for `s3://` staging (only consulted when staging `s3://` URLs)                    |
+| `NXF_S3_SECRET_KEY`     | no       | —                         | S3 secret access key used for `s3://` staging (only consulted when staging `s3://` URLs)                 |
+| `NXF_S3_REGION`         | no       | `us-east-1`               | S3 region for request signing during `s3://` staging                                                      |
 | `NEXTFLOW_EXTRA_CONFIG` | no       | —                         | Path to an extra Nextflow `--config` file to append after the generated TES config                     |
 | `NF_GA4GH_VERSION`      | no       | latest release            | Pin the `nf-ga4gh` plugin version (e.g. `1.5.0`)                                                       |
 | `TES_CONFIG_TEMPLATE`   | no       | `/opt/runner/tes.config.tpl` | Path to the TES config template                                                                      |
@@ -86,12 +90,25 @@ The runner builds the equivalent of:
 ```bash
 nextflow run "$WORKFLOW_URL" \
   [--revisions "$WORKFLOW_REVISION"] \
-  --config <generated-tes-config> \
-  [--params-file <params>] \
+  -c <generated-tes-config> \        # TES executor + a rendered `params { ... }` block
   --with-trace "$NXF_OUT/trace.txt" \
   -work-dir "$NXF_WORK" \
   -outdir "$NXF_OUT"
 ```
+
+Two behaviors are worth calling out (both are Nextflow 25.10.0 constraints):
+
+- **`s3://` inputs are staged locally, not resolved by Nextflow.** An `s3://`
+  `WORKFLOW_URL` or any `s3://` value in `WORKFLOW_PARAMS` is downloaded with
+  boto3 into `$NXF_WORK/.turbine-staged.$$` and the resulting local path is
+  substituted into the `params { ... }` block. Nextflow therefore only ever
+  sees local paths, and the TES task I/O it emits stays local (reachable by the
+  Funnel worker). This staging target *must* be under `$NXF_WORK` — the shared
+  work dir — because Funnel reads the TES task's input paths from the host
+  filesystem and its `LocalStorage.AllowedDirs` covers `$NXF_WORK`, not the
+  container's private `/tmp`.
+- **`-c`, not `--config`.** The generated TES config is loaded with `-c` so the
+  `nf-ga4gh` plugin and TES executor register correctly.
 
 ### Shared work directory
 
@@ -103,19 +120,29 @@ nextflow run "$WORKFLOW_URL" \
 
 ## Local end-to-end test
 
-`make runner-nextflow-local` starts a local Funnel server, runs the included
-smoke pipeline ([`test/main.nf`](test/main.nf)) through the TES executor, and
-asserts the outputs. It is a **thin, Nextflow-specific wrapper**
+`make runner-nextflow-local` exercises the **full S3 pipeline + input flow**:
+it starts a local Funnel server and a local S3 server (S2), uploads the
+included [`test/main.nf`](test/main.nf) checksum pipeline **and** a generated
+input file to S2 (via [`test/s3_upload.py`](../../test/s3_upload.py), boto3),
+then runs the pipeline by its `s3://` URL — passing the input file to checksum
+as an `s3://` workflow param — through the TES executor against local Funnel,
+and asserts the emitted `checksums.{md5,sha1,sha256}` match the precomputed
+digests of the uploaded input.
+
+This validates the exact shape the Turbine WES→TES bridge must emit for a
+remote workflow: a `s3://` `WORKFLOW_URL` plus a `s3://` file reference inside
+`WORKFLOW_PARAMS`. It is a **thin, Nextflow-specific wrapper**
 ([`local-test.sh`](local-test.sh)) over a shared, runner-agnostic harness in
 [`test/runner-test.sh`](../../test/runner-test.sh) — the same "run a runner
 against a local Funnel TES server" core every workflow runner reuses. The
-wrapper only defines the Nextflow contract (the `nf-ga4gh` env, the workflow
-mount, and the result assertion) and then `source`s the harness. The next
-runner just needs its own small contract file.
+wrapper only defines the Nextflow contract (the `nf-ga4gh` env, the S3 access
+env, the `s3://` URL/params, the pre-run S2 upload, and the checksum
+assertion) and then `source`s the harness. The next runner just needs its own
+small contract file.
 
 ```bash
-make runner-nextflow            # build once
-make runner-nextflow-local      # start Funnel + run smoke pipeline + assert
+make runner-nextflow            # build once (rebuild after Dockerfile/entrypoint changes)
+make runner-nextflow-local      # S2 + Funnel + s3:// pipeline + checksum assert
 make runner-nextflow-clean      # remove image, test workspace, and test containers
 ```
 

@@ -34,6 +34,14 @@ RUN chmod +x /usr/local/bin/turbine-nextflow-entrypoint \
 # and needs no network at run time.
 RUN nextflow plugin install "nf-ga4gh@${NF_GA4GH_VERSION}"
 
+# Nextflow cannot treat an s3:// location as a pipeline (it only accepts a local
+# path or a git URL as the project to run/pull). When WORKFLOW_URL is an s3://
+# bucket/prefix, the entrypoint stages the pipeline objects to a local dir using
+# python3 + boto3, then runs that local dir. Install boto3 now (the base image
+# has python3 but no pip, so bootstrap pip first).
+RUN python3 -m ensurepip --upgrade \
+    && python3 -m pip install --no-cache-dir boto3
+
 # The base image ships its framework (NXF_HOME, /.nextflow) root-owned and
 # root-only (the one-jar is mode 0600), so the image only works as root. Nextflow
 # also writes runtime state (history.lock, cache, .nextflow.log) into NXF_HOME
