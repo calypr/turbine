@@ -74,19 +74,47 @@ type Resources struct {
 	DiskGb   *float64 `json:"disk_gb,omitempty"`
 }
 
-// Volume is a named mount made available to executors.
-type Volume struct {
-	Name      string `json:"name"`
-	MountPath string `json:"mount_path"`
-	ReadOnly  bool   `json:"read_only,omitempty"`
+// Input declares a task input file the TES server materializes into the
+// container before any executor runs. Per the GA4GH TES v1.2 spec (tesInput),
+// path is required and url carries the object-store location (e.g. an s3://
+// URL) that the server resolves and places at path.
+type Input struct {
+	// URL is the object-store location of the input (e.g. "s3://bucket/key").
+	URL string `json:"url"`
+	// Path is the absolute path inside the container the input is placed at.
+	Path string `json:"path"`
+	// Name is an optional user-facing name for the input.
+	Name string `json:"name,omitempty"`
+	// Type is FILE or DIRECTORY (the spec's tesFileType); optional.
+	Type string `json:"type,omitempty"`
 }
 
-// Task is the top-level GA4GH TES task created via POST /tasks.
+// Output declares a task output file the TES server copies out of the
+// container (from path) into object-store storage (at url) after the task
+// completes. Per the GA4GH TES v1.2 spec (tesOutput), path is required.
+type Output struct {
+	// URL is the object-store location the output is copied to (e.g. an
+	// "s3://bucket/prefix/" directory).
+	URL string `json:"url,omitempty"`
+	// Path is the absolute path inside the container to copy out.
+	Path string `json:"path"`
+	// Name is an optional user-facing name for the output.
+	Name string `json:"name,omitempty"`
+	// Type is FILE or DIRECTORY (the spec's tesFileType); optional.
+	Type string `json:"type,omitempty"`
+}
+
+// Task is the top-level GA4GH TES task created via POST /tasks. Inputs and
+// Outputs are task-level per the TES v1.2 schema (they are not per-executor).
+// Volumes are a string array of container mount paths; the TES server
+// initializes them as (rw) temporary directories at those paths.
 type Task struct {
 	ID        string            `json:"id,omitempty"`
 	Executors []Executor        `json:"executors"`
 	Resources *Resources        `json:"resources,omitempty"`
-	Volumes   []Volume          `json:"volumes,omitempty"`
+	Volumes   []string          `json:"volumes,omitempty"`
+	Inputs    []Input           `json:"inputs,omitempty"`
+	Outputs   []Output          `json:"outputs,omitempty"`
 	Tags      map[string]string `json:"tags,omitempty"`
 }
 

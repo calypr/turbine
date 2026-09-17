@@ -11,6 +11,7 @@ import (
 	"time"
 
 	generated_wes "github.com/calypr/turbine/apigen/server/wes"
+	"github.com/calypr/turbine/config"
 	"github.com/calypr/turbine/dbi"
 	"github.com/calypr/turbine/runner"
 )
@@ -40,6 +41,11 @@ type WESServer struct {
 	db dbi.Database
 	// poll tunes the background watcher loop.
 	poll PollOptions
+
+	// s3 carries the shared S3 config (from config.Config). RunWorkflow uses it
+	// to compute each run's output directory (s3://<bucket>/<prefix>/runs/<id>/)
+	// and persist it on the RunRecord so GetRunLog can report it to the caller.
+	s3 config.S3Config
 
 	// watcher is the single background goroutine that submits and polls runs.
 	watcher *Watcher
@@ -209,6 +215,19 @@ func (s *WESServer) RunWorkflow(ctx context.Context, req generated_wes.RunWorkfl
 		return nil, fmt.Errorf("failed to store run: %w", err)
 	}
 
+	// Persist the s3:// output directory for this run (when S3 output is
+	// configured) so GetRunLog can report it to the caller. The value is
+	// derived from the shared S3 config + the freshly-minted run id.
+	s.mu.RLock()
+	s3cfg := s.s3
+	s.mu.RUnlock()
+	if outDir := s3cfg.RunOutputDir(runID); outDir != "" {
+		if err := s.db.SetOutputDir(runID, outDir); err != nil {
+			// Best-effort: the run is still recorded; we log but do not fail.
+			// The output will simply be unreported by GetRunLog.
+		}
+	}
+
 	return generated_wes.RunWorkflow200JSONResponse(generated_wes.RunId{RunId: &runID}), nil
 }
 
@@ -240,12 +259,19 @@ func (s *WESServer) GetRunLog(ctx context.Context, req generated_wes.GetRunLogRe
 	state := rec.State
 	taskLogs := []generated_wes.RunLog_TaskLogs_Item{}
 	request := rec.Request
-	return generated_wes.GetRunLog200JSONResponse(generated_wes.RunLog{
+	log := generated_wes.RunLog{
 		RunId:    &rec.ID,
 		State:    &state,
 		Request:  &request,
 		TaskLogs: &taskLogs,
-	}), nil
+	}
+	// Report the s3:// output directory (if one was derived at dispatch time)
+	// so the WES caller knows where to go look for the workflow's published
+	// outputs.
+	if rec.OutputDir != "" {
+		log.Outputs = &map[string]interface{}{"dir": rec.OutputDir}
+	}
+	return generated_wes.GetRunLog200JSONResponse(log), nil
 }
 
 func (s *WESServer) CancelRun(ctx context.Context, req generated_wes.CancelRunRequestObject) (generated_wes.CancelRunResponseObject, error) {

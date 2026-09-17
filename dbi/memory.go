@@ -87,6 +87,21 @@ func (m *memory) UpdateRunState(id string, state wes.State) error {
 	return nil
 }
 
+// SetOutputDir records the s3:// output destination for id.
+func (m *memory) SetOutputDir(id string, dir string) error {
+	if err := m.checkConnected(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.runs[id]
+	if !ok {
+		return ErrNotFound
+	}
+	rec.OutputDir = dir
+	return nil
+}
+
 // SetBackendID records the runner's backend identifier for id. It returns an
 // error if no run exists for id.
 func (m *memory) SetBackendID(id string, backendID string) error {

@@ -30,7 +30,52 @@ func captureTask() (*httptest.Server, *map[string]any) {
 	return ts, &last
 }
 
-func TestNextflowRunTaskBuildsExpectedTESTask(t *testing.T) {
+// s3cfg returns a S3Config with the S3 output destination configured.
+func s3cfg() config.S3Config {
+	return config.S3Config{
+		AccessKey:    "s2user",
+		SecretKey:    "s2pass",
+		Region:       "us-east-1",
+		Endpoint:     "http://127.0.0.1:9000",
+		OutputBucket: "funnel",
+		OutputPrefix: "turbine",
+	}
+}
+
+// assertTaskIOCommon checks the bits of a submitted task that should be present
+// regardless of S3 configuration (image + env).
+func assertTaskIOCommon(t *testing.T, last *map[string]any, tsURL string, workflowURL string) {
+	t.Helper()
+	execs, ok := (*last)["executors"].([]any)
+	if !ok || len(execs) != 1 {
+		t.Fatalf("expected exactly 1 executor, got %v", (*last)["executors"])
+	}
+	exec, ok := execs[0].(map[string]any)
+	if !ok {
+		t.Fatalf("executor[0] is not an object: %v", execs[0])
+	}
+	if img, _ := exec["image"].(string); img != "quay.io/calypr/turbine-nextflow:local" {
+		t.Errorf("executor image = %v", exec["image"])
+	}
+	env, ok := exec["env"].(map[string]any)
+	if !ok {
+		t.Fatalf("executor env is not an object: %v", exec["env"])
+	}
+	if env["TES_ENDPOINT"] != tsURL {
+		t.Errorf("env TES_ENDPOINT = %v, want %q", env["TES_ENDPOINT"], tsURL)
+	}
+	if env["WORKFLOW_URL"] != workflowURL {
+		t.Errorf("env WORKFLOW_URL = %v, want %q", env["WORKFLOW_URL"], workflowURL)
+	}
+	if env["NXF_WORK"] != ContainerWorkPath {
+		t.Errorf("env NXF_WORK = %v, want %q", env["NXF_WORK"], ContainerWorkPath)
+	}
+	if env["NXF_OUT"] != ContainerOutPath {
+		t.Errorf("env NXF_OUT = %v, want %q", env["NXF_OUT"], ContainerOutPath)
+	}
+}
+
+func TestNextflowRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 	ts, last := captureTask()
 	defer ts.Close()
 
@@ -38,53 +83,165 @@ func TestNextflowRunTaskBuildsExpectedTESTask(t *testing.T) {
 	req := wes.RunRequest{
 		WorkflowType:          "Nextflow",
 		WorkflowTypeVersion:   "24.10",
-		WorkflowUrl:           "https://github.com/org/pipeline",
+		WorkflowUrl:           "s3://funnel/pipeline",
 		WorkflowEngineVersion: ptr("v1.0.0"),
 		WorkflowParams:        &params,
 	}
 
-	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL)
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL, config.S3Config{})
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
 
-	id, err := r.RunTask(req)
-	if err != nil {
-		t.Fatalf("RunTask: %v", err)
-	}
-	if id != "task-42" {
+	if id, _ := r.RunTask(req); id != "task-42" {
 		t.Fatalf("RunTask id = %q, want task-42", id)
 	}
 
-	// Inspect the submitted task.
-	execs, _ := (*last)["executors"].([]any)
-	if len(execs) != 1 {
-		t.Fatalf("expected 1 executor, got %d", len(execs))
-	}
-	exec := execs[0].(map[string]any)
-	if exec["image"] != "quay.io/calypr/turbine-nextflow:local" {
-		t.Errorf("executor image = %v", exec["image"])
-	}
-	env, _ := exec["env"].(map[string]any)
-	if env["TES_ENDPOINT"] != ts.URL {
-		t.Errorf("env TES_ENDPOINT = %v, want %q", env["TES_ENDPOINT"], ts.URL)
-	}
-	if env["WORKFLOW_URL"] != "https://github.com/org/pipeline" {
-		t.Errorf("env WORKFLOW_URL = %v", env["WORKFLOW_URL"])
-	}
+	// The env should still carry NXF/WORKFLOW_* (the runner contract), but NO
+	// NXF_S3_* vars (S3 unconfigured).
+	assertTaskIOCommon(t, last, ts.URL, ContainerPipelinePath)
+	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
 	if env["WORKFLOW_REVISION"] != "v1.0.0" {
-		t.Errorf("env WORKFLOW_REVISION = %v", env["WORKFLOW_REVISION"])
+		t.Errorf("env WORKFLOW_REVISION = %v, want v1.0.0", env["WORKFLOW_REVISION"])
 	}
 	if _, ok := env["WORKFLOW_PARAMS"]; !ok {
-		t.Errorf("env missing WORKFLOW_PARAMS")
+		t.Errorf("env should contain WORKFLOW_PARAMS")
 	}
-	if _, ok := env["NXF_WORK"]; !ok {
-		t.Errorf("env missing NXF_WORK")
+	for _, k := range []string{"NXF_S3_ENDPOINT", "NXF_S3_ACCESS_KEY", "NXF_S3_SECRET_KEY", "NXF_S3_REGION"} {
+		if _, ok := env[k]; ok {
+			t.Errorf("env should not contain %s when S3 is unconfigured", k)
+		}
+	}
+	// Inputs are declared (s3://) but the Output destination is not (no bucket).
+	inputs, _ := (*last)["inputs"].([]any)
+	if len(inputs) != 1 {
+		t.Fatalf("expected 1 input (s3:// pipeline), got %v", (*last)["inputs"])
+	}
+	in, _ := inputs[0].(map[string]any)
+	if in["url"] != "s3://funnel/pipeline" {
+		t.Errorf("input url = %v", in["url"])
+	}
+	if in["path"] != ContainerPipelinePath {
+		t.Errorf("input path = %v, want %q", in["path"], ContainerPipelinePath)
+	}
+	if in["type"] != "DIRECTORY" {
+		t.Errorf("input type = %v, want DIRECTORY", in["type"])
+	}
+	if _, ok := (*last)["outputs"]; ok {
+		t.Errorf("no outputs expected when S3.OutputBucket is empty, got %v", (*last)["outputs"])
+	}
+}
+
+func TestNextflowRunTaskDeclaresS3IO(t *testing.T) {
+	ts, last := captureTask()
+	defer ts.Close()
+
+	// Simulate the watcher setting the run-id tag before dispatch.
+	tagged := map[string]string{RunIDTag: "run-42"}
+	req := wes.RunRequest{
+		WorkflowType:        "nextflow",
+		WorkflowTypeVersion: "1.0",
+		WorkflowUrl:         "s3://funnel/pipeline",
+		Tags:                &tagged,
+	}
+
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL, s3cfg())
+	if err := r.Setup(); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	if id, _ := r.RunTask(req); id != "task-42" {
+		t.Fatalf("RunTask id = %q, want task-42", id)
+	}
+
+	assertTaskIOCommon(t, last, ts.URL, ContainerPipelinePath)
+	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
+	wantNXFS3 := map[string]string{
+		"NXF_S3_ENDPOINT":   "http://127.0.0.1:9000",
+		"NXF_S3_ACCESS_KEY": "s2user",
+		"NXF_S3_SECRET_KEY": "s2pass",
+		"NXF_S3_REGION":     "us-east-1",
+	}
+	for k, v := range wantNXFS3 {
+		if env[k] != v {
+			t.Errorf("env %s = %v, want %q", k, env[k], v)
+		}
+	}
+
+	// s3:// output should be declared on the task with the derived destination.
+	outputs, ok := (*last)["outputs"].([]any)
+	if !ok || len(outputs) != 1 {
+		t.Fatalf("expected 1 output, got %v", (*last)["outputs"])
+	}
+	out, _ := outputs[0].(map[string]any)
+	wantDest := "s3://funnel/turbine/runs/run-42/"
+	if out["url"] != wantDest {
+		t.Errorf("output url = %v, want %q", out["url"], wantDest)
+	}
+	if out["path"] != ContainerOutPath {
+		t.Errorf("output path = %v, want %q", out["path"], ContainerOutPath)
+	}
+	if out["type"] != "DIRECTORY" {
+		t.Errorf("output type = %v, want DIRECTORY", out["type"])
+	}
+
+	// Volumes should include /turbine/work (Nextflow -work-dir needs a rw mount).
+	vols, ok := (*last)["volumes"].([]any)
+	if !ok {
+		t.Fatalf("expected volumes to be an array, got %v", (*last)["volumes"])
+	}
+	found := false
+	for _, v := range vols {
+		if s, _ := v.(string); s == ContainerWorkPath {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("volumes = %v, should include %q", vols, ContainerWorkPath)
+	}
+}
+
+func TestNextflowRunTaskNoS3OutputWithoutRunID(t *testing.T) {
+	ts, last := captureTask()
+	defer ts.Close()
+
+	req := wes.RunRequest{
+		WorkflowType:        "nextflow",
+		WorkflowTypeVersion: "1.0",
+		WorkflowUrl:         "s3://funnel/pipeline",
+	}
+
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL, s3cfg())
+	if err := r.Setup(); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	_, _ = r.RunTask(req)
+
+	// No run id was set -> no output destination can be derived -> no outputs.
+	if _, ok := (*last)["outputs"]; ok {
+		t.Errorf("no outputs expected when run id is missing, got %v", (*last)["outputs"])
+	}
+}
+
+func TestNextflowOutputDirHelper(t *testing.T) {
+	r := NewNextflowRunner(config.NextflowConfig{}, "", s3cfg())
+	if got := r.OutputDirFor("run-7"); got != "s3://funnel/turbine/runs/run-7/" {
+		t.Errorf("OutputDirFor = %q, want s3://funnel/turbine/runs/run-7/", got)
+	}
+	if got := r.OutputDirFor(""); got != "" {
+		t.Errorf("OutputDirFor(\"\") = %q, want empty", got)
+	}
+
+	// No bucket -> no destination even with an id.
+	r2 := NewNextflowRunner(config.NextflowConfig{}, "", config.S3Config{OutputPrefix: "turbine"})
+	if got := r2.OutputDirFor("run-7"); got != "" {
+		t.Errorf("OutputDirFor without bucket = %q, want empty", got)
 	}
 }
 
 func TestNextflowSetupRequiresImageAndEndpoint(t *testing.T) {
-	r := NewNextflowRunner(config.NextflowConfig{}, "")
+	r := NewNextflowRunner(config.NextflowConfig{}, "", config.S3Config{})
 	if err := r.Setup(); err == nil {
 		t.Fatal("expected Setup to fail without image and endpoint")
 	}
@@ -102,7 +259,7 @@ func TestNextflowStatusMapsTESState(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL)
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL, config.S3Config{})
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}

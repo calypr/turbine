@@ -18,6 +18,11 @@ type RunRecord struct {
 	State      wes.State
 	BackendID  string
 	EngineName string
+	// OutputDir, when set, is the s3:// directory the run's published workflow
+	// outputs are expected to be copied to. It is populated by the WESServer
+	// from the S3 config at dispatch time and returned in the WES GetRunLog
+	// response's `outputs` field.
+	OutputDir string
 }
 
 // Database is the persistence backend for WES runs. All state read by the WES
@@ -37,6 +42,9 @@ type Database interface {
 
 	// SetBackendID records the runner's backend identifier for id.
 	SetBackendID(id string, backendID string) error
+
+	// SetOutputDir records the s3:// output directory for id (see RunRecord).
+	SetOutputDir(id string, dir string) error
 
 	// ListActiveRuns returns all runs whose state is not yet terminal.
 	ListActiveRuns() ([]RunRecord, error)

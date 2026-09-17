@@ -5,7 +5,44 @@ type Config struct {
 	TesServer string                  `json:"tes_server"` // URL of the TES server
 	Engines   map[string]EngineConfig `json:"engines"`
 
+	S3 S3Config `json:"s3"` // Shared S3 credentials/endpoint for runners
+
 	Database DatabaseConfig `json:"database"`
+}
+
+// S3Config carries the S3 access an S3-enabled runner (e.g. Nextflow) uses to
+// resolve s3:// workflow URLs and inputs. Endpoint is the address the RUNNER
+// uses to reach S3 (the container view, e.g. a docker bridge gateway or
+// host.docker.internal). Region defaults to "us-east-1" when left empty.
+type S3Config struct {
+	AccessKey string `json:"access_key"`
+	SecretKey string `json:"secret_key"`
+	Region    string `json:"region"`
+	Endpoint  string `json:"endpoint"`
+
+	// OutputBucket is the S3 bucket the workflow output directory is copied to
+	// on run completion. If empty, the runner does not declare a task output.
+	OutputBucket string `json:"output_bucket"`
+	// OutputPrefix is the S3 key prefix (inside OutputBucket) under which each
+	// run's output directory is laid out: <OutputPrefix>/runs/<run_id>/.
+	OutputPrefix string `json:"output_prefix"`
+}
+
+// RunOutputDir returns the s3:// directory a run's published outputs are copied
+// to: "s3://<OutputBucket>/<OutputPrefix>/runs/<runID>/" (the prefix segment
+// is omitted when empty). It returns "" when the output destination is
+// unconfigured (no bucket) or runID is empty. This is the single source of
+// truth for the output location so the dispatch side (the runner's TES task
+// output declaration) and the reporting side (WES GetRunLog) always agree.
+func (c S3Config) RunOutputDir(runID string) string {
+	if c.OutputBucket == "" || runID == "" {
+		return ""
+	}
+	dir := "s3://" + c.OutputBucket
+	if c.OutputPrefix != "" {
+		dir += "/" + c.OutputPrefix
+	}
+	return dir + "/runs/" + runID + "/"
 }
 
 type EngineConfig struct {

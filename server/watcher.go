@@ -7,6 +7,7 @@ import (
 
 	generated_wes "github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/dbi"
+	"github.com/calypr/turbine/runner"
 )
 
 // Watcher is the single background goroutine that drives run lifecycles. On
@@ -125,8 +126,21 @@ func (w *Watcher) process(rec dbi.RunRecord) {
 
 // submit dispatches a run to its runner and records the backend id on success.
 // On failure the run is finalized as SYSTEMERROR.
-func (w *Watcher) submit(rec dbi.RunRecord, runner runnerIface) {
-	backendID, err := runner.RunTask(rec.Request)
+func (w *Watcher) submit(rec dbi.RunRecord, r runnerIface) {
+	// rec.Request is a deep copy (from ListActiveRuns), so it is safe to set the
+	// run-id tag on it. The WES request itself does not carry its own id (the id
+	// is minted by db.AddRun after the request is received), so runners that need
+	// it (e.g. to derive an s3:// output destination) read it from this tag.
+	tags := make(map[string]string, 1)
+	if rec.Request.Tags != nil {
+		for k, v := range *rec.Request.Tags {
+			tags[k] = v
+		}
+	}
+	tags[runner.RunIDTag] = rec.ID
+	rec.Request.Tags = &tags
+
+	backendID, err := r.RunTask(rec.Request)
 	if err != nil {
 		w.finalize(rec.ID, generated_wes.SYSTEMERROR)
 		return

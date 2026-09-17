@@ -6,6 +6,24 @@ server: http://localhost:8080
 # runner image. Empty disables dispatch (runs are recorded but not submitted).
 tes_server: http://127.0.0.1:8000
 
+# s3: Shared S3 access handed S3-capable runners (e.g. Nextflow) so they can
+# resolve s3:// workflow URLs and inputs. `endpoint` is the address the RUNNER
+# uses to reach S3 (the container view — e.g. a docker bridge gateway IP like
+# 172.17.0.1, or host.docker.internal), NOT the host loopback. `region`
+# defaults to us-east-1 when empty. Leave access_key empty to disable S3
+# injection entirely (local/relative URLs still work).
+# s3:
+#   access_key: s2user
+#   secret_key: s2pass
+#   region: us-east-1
+#   endpoint: http://172.17.0.1:9000
+#   # output_bucket/output_prefix: where each run's published workflow outputs
+#   # are copied, on completion, as s3://<output_bucket>/<output_prefix>/runs/<run_id>/.
+#   # Leave output_bucket empty to disable the task output declaration entirely
+#   # (runs then execute but the runner does not declare a TES output destination).
+#   output_bucket: funnel
+#   output_prefix: turbine
+
 engines:
   nextflow:
     nextflow:

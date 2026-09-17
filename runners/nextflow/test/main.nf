@@ -20,8 +20,20 @@
  */
 nextflow.enable.dsl = 2
 
-// The file to checksum. A plain string — a local path (the runner entrypoint
-// stages any remote `s3://` value to a local path before Nextflow runs).
+// Publish the workflow's emitted artifacts into the runner's declared output
+// dir. The Turbine Nextflow runner (v3) declares /turbine/outputs as the task's
+// DIRECTORY output (NXF_OUT env) and Funnel uploads that directory to the run's
+// s3:// output destination. Without publishDir the emitted files only live in
+// the per-process TES work dir and never reach the declared output dir, so
+// Funnel would upload an empty directory.
+publishDir {
+    path = System.getenv('NXF_OUT') ?: '/turbine/outputs'
+}
+
+// The file to checksum. A plain string — a LOCAL path. In the v3 model the
+// pipeline and its input files are both materialized by Funnel into the
+// workflow directory (WORKFLOW_URL) before the manager starts, so by the time
+// this workflow sees params.file it is already a local path.
 params.file = null
 
 process CHECKSUM {

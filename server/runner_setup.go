@@ -11,11 +11,17 @@ import (
 // taken from the engine's config (defaulting to "latest"). This is what the
 // WES service-info endpoint advertises as supported engines.
 func (s *WESServer) SetupRunners(cfg config.Config) {
+	// Stash the shared S3 config so WESServer.RunWorkflow can compute and
+	// persist each run's output directory (s3://<bucket>/<prefix>/runs/<id>/).
+	s.mu.Lock()
+	s.s3 = cfg.S3
+	s.mu.Unlock()
+
 	for name, ec := range cfg.Engines {
 		var r runner.Runner
 
 		if ec.Nextflow != nil {
-			r = runner.NewNextflowRunner(*ec.Nextflow, cfg.TesServer)
+			r = runner.NewNextflowRunner(*ec.Nextflow, cfg.TesServer, cfg.S3)
 		} else if ec.Galaxy != nil {
 			r = runner.NewGalaxyRunner(*ec.Galaxy)
 		} else if ec.Cromwell != nil {

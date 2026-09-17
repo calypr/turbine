@@ -2,6 +2,13 @@ package runner
 
 import generated_wes "github.com/calypr/turbine/apigen/server/wes"
 
+// RunIDTag is the tag the watcher carries in RunRequest.Tags with the WES run
+// id (e.g. "run-1"). The WES request itself does not carry its own id (it is
+// minted by db.AddRun after the request is received), so runners that need it
+// — e.g. to derive an s3:// output destination or log prefix — read it from
+// this tag. See WESServer/Watcher.submit.
+const RunIDTag = "turbine.run_id"
+
 // Runner is the contract every workflow engine backend implements. A runner
 // translates a WES run into its backend's execution model and reports progress
 // back as WES states.
@@ -10,7 +17,8 @@ type Runner interface {
 	// RunTask executes a WES run request via the runner's backend and returns
 	// the backend's task id (e.g. the TES task id). The caller (the WES
 	// server's background watcher) stores that id and later polls the backend
-	// for completion via Status.
+	// for completion via Status. Watchers set RunIDTag on the request's Tags
+	// before calling RunTask, so runners can read it.
 	RunTask(task generated_wes.RunRequest) (string, error)
 	// Status reports the current WES state for the run identified by backendID
 	// in this runner's backend. It must be safe to call repeatedly and must

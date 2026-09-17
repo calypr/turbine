@@ -17,11 +17,25 @@ import (
 	"github.com/calypr/turbine/internal/tesclient"
 )
 
-// Default work/output directories passed to the Nextflow runner image. They match
-// the runner entrypoint's defaults and the image's VOLUME declarations.
+// Container paths for the Nextflow runner (manager task) I/O under the v3
+// (full recursive, S3-backed) model. All are rooted at /turbine:
+//
+//   - /turbine/pipeline  DIRECTORY input  (Funnel materializes the s3:// workflow dir here, ro)
+//   - /turbine/outputs   DIRECTORY output (publishDir writes here; Funnel uploads to S3, rw)
+//   - /turbine/work      Nextflow work dir (rw temp volume, declared in Task.Volumes)
+//
+// Funnel's docker driver runs the container with --read-only, so only declared
+// volumes (inputs/outputs above) plus /tmp are writable. /turbine/work is neither
+// a declared input nor output, so it is added to Task.Volumes to get a rw mount.
 const (
-	defaultNxfWork = "/nf-work"
-	defaultNxfOut  = "/nf-out"
+	// ContainerPipelinePath is where Funnel materializes the s3:// workflow for
+	// the manager to `nextflow run` from (a DIRECTORY input).
+	ContainerPipelinePath = "/turbine/pipeline"
+	// ContainerOutPath is where Nextflow's publishDir/--outdir lands the
+	// workflow's emitted artifacts (a DIRECTORY output Funnel uploads to S3).
+	ContainerOutPath = "/turbine/outputs"
+	// ContainerWorkPath is Nextflow's -work-dir; declared rw via Task.Volumes.
+	ContainerWorkPath = "/turbine/work"
 )
 
 // NextflowRunner is an engine runner. It dispatches a Nextflow workflow by
@@ -35,18 +49,24 @@ type NextflowRunner struct {
 	Image string
 	// TesEndpoint is the Funnel/TES URL the task's executor talks to.
 	TesEndpoint string
+	// S3 carries the credentials/endpoint the runner uses to resolve s3://
+	// workflow URLs and inputs. Zero value (empty AccessKey) means no S3.
+	S3 config.S3Config
 	// tes submits tasks to the TES server.
 	tes *tesclient.Client
 }
 
-// NewNextflowRunner builds a NextflowRunner from its config and the global TES
-// endpoint (config.TesServer). The runner submits its workflow task to that
-// Funnel/TES server.
-func NewNextflowRunner(conf config.NextflowConfig, tesEndpoint string) *NextflowRunner {
+// NewNextflowRunner builds a NextflowRunner from its config, the global TES
+// endpoint (config.TesServer), and the shared S3 config. The runner submits its
+// workflow task to that Funnel/TES server; s3 optionally seeds NXF_S3_* env the
+// executor uses to pull s3:// workflows and inputs (see the entrypoint contract
+// in runners/nextflow/entrypoint.sh).
+func NewNextflowRunner(conf config.NextflowConfig, tesEndpoint string, s3 config.S3Config) *NextflowRunner {
 	return &NextflowRunner{
 		VersionString: "latest",
 		Image:         conf.Image,
 		TesEndpoint:   tesEndpoint,
+		S3:            s3,
 		tes:           tesclient.NewClient(tesEndpoint),
 	}
 }
@@ -92,15 +112,35 @@ func (r *NextflowRunner) Status(backendID string) (wes.State, error) {
 	return MapTESStatus(status.Status), nil
 }
 
-// buildTask assembles the TES task whose single executor is the Nextflow runner.
-// It mirrors the JSON in runners/nextflow/README.md and the env contract of
-// runners/nextflow/entrypoint.sh.
+// buildTask assembles the top-level TES task whose single executor is the
+// Nextflow manager. It mirrors the env contract in runners/nextflow/entrypoint.sh
+// and adds the v3 TES I/O declarations (Inputs/Outputs) that Funnel uses to
+// materialize the s3:// workflow and copy out s3:// results.
+//
+// Layout (container-side, all under /turbine):
+//   - /turbine/pipeline  DIRECTORY input  (Funnel downloads the s3:// workflow here, ro)
+//   - /turbine/outputs   DIRECTORY output (publishDir writes the workflow artifacts here;
+//                        Funnel uploads to s3://<OutputBucket>/<OutputPrefix>/runs/<runID>/)
+//   - /turbine/work      Nextflow -work-dir  (rw volume declared on Task.Volumes)
+//
+// WORKFLOW_URL, NXF_WORK, NXF_OUT env vars are set to those container paths so
+// the runner container (and Nextflow) reads/writes the Funnel-managed dirs.
 func (r *NextflowRunner) buildTask(task wes.RunRequest) tesclient.Task {
 	env := map[string]string{
-		"TES_ENDPOINT": r.TesEndpoint,
-		"WORKFLOW_URL": task.WorkflowUrl,
-		"NXF_WORK":     defaultNxfWork,
-		"NXF_OUT":      defaultNxfOut,
+		"TES_ENDPOINT":    r.TesEndpoint,
+		"WORKFLOW_URL":    ContainerPipelinePath,
+		"NXF_WORK":        ContainerWorkPath,
+		"NXF_OUT":         ContainerOutPath,
+	}
+	if r.S3.AccessKey != "" && r.S3.Endpoint != "" {
+		region := r.S3.Region
+		if region == "" {
+			region = "us-east-1"
+		}
+		env["NXF_S3_ENDPOINT"] = r.S3.Endpoint
+		env["NXF_S3_ACCESS_KEY"] = r.S3.AccessKey
+		env["NXF_S3_SECRET_KEY"] = r.S3.SecretKey
+		env["NXF_S3_REGION"] = region
 	}
 	if task.WorkflowEngineVersion != nil && *task.WorkflowEngineVersion != "" {
 		env["WORKFLOW_REVISION"] = *task.WorkflowEngineVersion
@@ -111,17 +151,77 @@ func (r *NextflowRunner) buildTask(task wes.RunRequest) tesclient.Task {
 		}
 	}
 
+	// Task-level TES I/O declarations (task-level, not per-executor, per GA4GH
+	// TES v1.2). Funnel's FileMapper requires every declared input/output path to
+	// be a subpath of Funnel's Worker.WorkDir (see file_mapper.go:HostPath).
+	var inputs []tesclient.Input
+	var outputs []tesclient.Output
+
+	if isS3URL(task.WorkflowUrl) {
+		inputs = append(inputs, tesclient.Input{
+			URL:  task.WorkflowUrl,
+			Path: ContainerPipelinePath,
+			Type: "DIRECTORY",
+		})
+	}
+
+	if dest := r.S3.RunOutputDir(runIDFromTask(task)); dest != "" {
+		outputs = append(outputs, tesclient.Output{
+			URL:  dest,
+			Path: ContainerOutPath,
+			Type: "DIRECTORY",
+		})
+	}
+
+	// /turbine/work is neither a declared input nor output, so under Funnel's
+	// --read-only container it would be read-only unless we explicitly add it as
+	// a (writable) volume. The TES spec models volumes as an array of container
+	// mount path strings; the server initializes each as an empty rw dir.
+	volumes := []string{ContainerWorkPath}
+
 	ignoreErr := false
 	return tesclient.Task{
 		Executors: []tesclient.Executor{
-			{
-				Image:       r.Image,
-				Env:         env,
-				IgnoreError: &ignoreErr,
-			},
+			{Image: r.Image, Env: env, IgnoreError: &ignoreErr},
 		},
-		Tags: map[string]string{
-			"turbine/workflow_engine": "nextflow",
-		},
+		Inputs:    inputs,
+		Outputs:   outputs,
+		Volumes:   volumes,
+		Tags:      tagsFromPtr(task.Tags),
 	}
+}
+
+// runIDFromTask reads the WES run id from the Tags side-channel. The WES
+// request itself does not carry its own id (it is minted by db.AddRun after
+// the request arrives); watcher.submit sets RunIDTag on the request's Tags
+// before dispatch.
+func runIDFromTask(task wes.RunRequest) string {
+	tags := tagsFromPtr(task.Tags)
+	if tags == nil {
+		return ""
+	}
+	return tags[RunIDTag]
+}
+
+// tagsFromPtr dereferences a WES Tag pointer (the apigen model wraps Tags in a
+// pointer) into a plain map (nil-safe).
+func tagsFromPtr(m *map[string]string) map[string]string {
+	if m == nil {
+		return nil
+	}
+	return *m
+}
+
+// OutputDirFor returns the s3:// URL the run with the given id will have its
+// published workflow outputs copied to ("" when the output destination is not
+// configured). It is the single source of truth for the output location and is
+// shared between the dispatch side (the TES task output declaration in
+// buildTask) and the WES GetRunLog handler that reports it to the caller.
+func (r *NextflowRunner) OutputDirFor(runID string) string {
+	return r.S3.RunOutputDir(runID)
+}
+
+// isS3URL reports whether url is an s3:// object-store URL.
+func isS3URL(url string) bool {
+	return len(url) >= 5 && url[:5] == "s3://"
 }
