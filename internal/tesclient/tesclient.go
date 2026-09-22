@@ -54,8 +54,10 @@ func IsTerminal(status string) bool {
 type Executor struct {
 	// Image is the container image that runs this executor.
 	Image string `json:"image"`
-	// Command is an optional command to run; empty uses the image's ENTRYPOINT.
-	Command string `json:"command,omitempty"`
+	// Command is required by the TES schema and must be non-empty for Funnel
+	// validation. Passing the image ENTRYPOINT preserves container semantics
+	// while satisfying the required field.
+	Command []string `json:"command"`
 	// Workdir is the working directory inside the container.
 	Workdir string `json:"workdir,omitempty"`
 	// Env carries the executor's environment (the runner's env contract).
@@ -151,6 +153,7 @@ func NewClient(baseURL string) *Client {
 // It issues POST {base}/tasks and decodes the "id" from the response body. A
 // non-2xx status is returned as an error carrying the response body.
 func (c *Client) CreateTask(ctx context.Context, task Task) (string, error) {
+	normalizeTask(&task)
 	body, err := json.Marshal(task)
 	if err != nil {
 		return "", fmt.Errorf("marshal task: %w", err)
@@ -229,6 +232,17 @@ func readBody(resp *http.Response) string {
 	var buf bytes.Buffer
 	_, _ = buf.ReadFrom(resp.Body)
 	return buf.String()
+}
+
+func normalizeTask(task *Task) {
+	if task == nil {
+		return
+	}
+	for i := range task.Executors {
+		if task.Executors[i].Command == nil {
+			task.Executors[i].Command = []string{"/usr/local/bin/turbine-nextflow-entrypoint"}
+		}
+	}
 }
 
 func trimTrailingSlash(s string) string {

@@ -126,9 +126,21 @@ func (r *NextflowRunner) Status(backendID string) (wes.State, error) {
 // WORKFLOW_URL, NXF_WORK, NXF_OUT env vars are set to those container paths so
 // the runner container (and Nextflow) reads/writes the Funnel-managed dirs.
 func (r *NextflowRunner) buildTask(task wes.RunRequest) tesclient.Task {
+	workflowPath := ContainerPipelinePath
+	workflowType := "DIRECTORY"
+	if isS3URL(task.WorkflowUrl) {
+		// Funnel materializes an s3:// workflow input into the pipeline root, even
+		// when the source object is a single file like s3://bucket/pipeline/main.nf.
+		// The entrypoint resolves the actual main.nf as
+		//   <workflowPath>/main.nf
+		// for both directory and file-backed sources, so the task must declare the
+		// mounted local path as a DIRECTORY input.
+		workflowPath = ContainerPipelinePath
+		workflowType = "DIRECTORY"
+	}
 	env := map[string]string{
 		"TES_ENDPOINT":    r.TesEndpoint,
-		"WORKFLOW_URL":    ContainerPipelinePath,
+		"WORKFLOW_URL":    workflowPath,
 		"NXF_WORK":        ContainerWorkPath,
 		"NXF_OUT":         ContainerOutPath,
 	}
@@ -160,8 +172,8 @@ func (r *NextflowRunner) buildTask(task wes.RunRequest) tesclient.Task {
 	if isS3URL(task.WorkflowUrl) {
 		inputs = append(inputs, tesclient.Input{
 			URL:  task.WorkflowUrl,
-			Path: ContainerPipelinePath,
-			Type: "DIRECTORY",
+			Path: workflowPath,
+			Type: workflowType,
 		})
 	}
 
@@ -182,7 +194,7 @@ func (r *NextflowRunner) buildTask(task wes.RunRequest) tesclient.Task {
 	ignoreErr := false
 	return tesclient.Task{
 		Executors: []tesclient.Executor{
-			{Image: r.Image, Env: env, IgnoreError: &ignoreErr},
+			{Image: r.Image, Command: []string{"/usr/local/bin/turbine-nextflow-entrypoint"}, Env: env, IgnoreError: &ignoreErr},
 		},
 		Inputs:    inputs,
 		Outputs:   outputs,
@@ -224,4 +236,13 @@ func (r *NextflowRunner) OutputDirFor(runID string) string {
 // isS3URL reports whether url is an s3:// object-store URL.
 func isS3URL(url string) bool {
 	return len(url) >= 5 && url[:5] == "s3://"
+}
+
+func s3WorkflowLocalPath(url string) string {
+	// Funnel materializes both directory and single-file s3:// workflow sources at
+	// the shared pipeline root; the entrypoint resolves the actual main.nf under
+	// that directory. Keep the helper stable for callers/tests, but always return
+	// the root directory path so the runner can look for
+	// <ContainerPipelinePath>/main.nf.
+	return ContainerPipelinePath
 }

@@ -26,9 +26,9 @@ nextflow.enable.dsl = 2
 // s3:// output destination. Without publishDir the emitted files only live in
 // the per-process TES work dir and never reach the declared output dir, so
 // Funnel would upload an empty directory.
-publishDir {
-    path = System.getenv('NXF_OUT') ?: '/turbine/outputs'
-}
+
+// In Nextflow DSL2, publishDir is a process directive, not a workflow block.
+// The directive must be attached to the process that emits the artifacts.
 
 // The file to checksum. A plain string — a LOCAL path. In the v3 model the
 // pipeline and its input files are both materialized by Funnel into the
@@ -38,6 +38,8 @@ params.file = null
 
 process CHECKSUM {
     tag { "checksum" }
+    publishDir path: System.getenv('NXF_OUT') ?: '/turbine/outputs', mode: 'copy'
+
     input:
     path file
     output:

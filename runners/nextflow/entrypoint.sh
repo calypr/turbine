@@ -74,6 +74,7 @@ NEXTFLOW_EXTRA_CONFIG="${NEXTFLOW_EXTRA_CONFIG:-}"
 NF_GA4GH_VERSION="${NF_GA4GH_VERSION:-1.5.0}"
 DEBUG="${DEBUG:-0}"
 TEMPLATE="${TES_CONFIG_TEMPLATE:-/opt/runner/tes.config.tpl}"
+export TEMPLATE NF_GA4GH_VERSION
 
 # Strip an accidental trailing slash so TES URLs normalize correctly.
 TES_ENDPOINT="${TES_ENDPOINT%/}"
@@ -90,9 +91,80 @@ fi
 
 [[ -f "$TEMPLATE" ]] || die "TES config template not found: $TEMPLATE"
 
-# WORKFLOW_URL must resolve to the main.nf to execute. Funnel materializes an
-# s3:// pipeline DIRECTORY as a local dir containing main.nf; a local path is
-# used as-is. Accept either a directory (with main.nf inside) or a file path.
+# WORKFLOW_URL must resolve to the main.nf to execute. When it is an s3://
+# pipeline URL, stage the referenced prefix/object under the shared work dir and
+# then validate the staged local path (either a directory with main.nf or a file
+# itself). A local path is used as-is.
+if [[ "$WORKFLOW_URL" =~ ^s3:// ]]; then
+    STAGED_WORKFLOW_ROOT="${NXF_WORK%/}/.turbine-staged.$$"
+    mkdir -p "$STAGED_WORKFLOW_ROOT"
+    WORKFLOW_URL="$(python3 - "$WORKFLOW_URL" "$STAGED_WORKFLOW_ROOT" <<'PY'
+import os, sys
+from pathlib import Path
+import boto3
+from botocore.config import Config
+
+s3_url = sys.argv[1]
+stage_root = Path(sys.argv[2])
+endpoint = os.environ.get('NXF_S3_ENDPOINT', '')
+access = os.environ.get('NXF_S3_ACCESS_KEY', '')
+secret = os.environ.get('NXF_S3_SECRET_KEY', '')
+region = os.environ.get('NXF_S3_REGION', 'us-east-1')
+if not s3_url.startswith('s3://'):
+    raise SystemExit(f'unsupported S3 URL: {s3_url}')
+if not endpoint or not access or not secret:
+    raise SystemExit('s3:// WORKFLOW_URL requires NXF_S3_ENDPOINT, NXF_S3_ACCESS_KEY, and NXF_S3_SECRET_KEY')
+
+parsed = s3_url.replace('s3://', '', 1)
+bucket, _, key = parsed.partition('/')
+if not bucket or not key:
+    raise SystemExit(f'bad s3:// workflow URL: {s3_url}')
+key = key.strip('/')
+
+client = boto3.client(
+    's3',
+    endpoint_url=endpoint,
+    aws_access_key_id=access,
+    aws_secret_access_key=secret,
+    region_name=region,
+    config=Config(signature_version='s3v4', s3={'addressing_style': 'path'}),
+)
+resp = client.list_objects_v2(Bucket=bucket, Prefix=key)
+objs = resp.get('Contents') or []
+if not objs:
+    raise SystemExit(f'workflow not found in s3:// URL: {s3_url}')
+
+# Download each matching object under the temporary staging root, preserving the
+# relative object path so a prefix like s3://bucket/pipeline is materialized as
+# a local directory containing pipeline/main.nf.
+for obj in objs:
+    src_key = obj['Key']
+    if key:
+        rel = src_key[len(key):].lstrip('/') if src_key.startswith(key) else Path(src_key).name
+    else:
+        rel = src_key
+    if not rel:
+        rel = Path(src_key).name
+    local_path = stage_root / rel
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    client.download_file(bucket, src_key, str(local_path))
+
+# If the URL represented a prefix or a directory, return the staged prefix dir.
+# For a single file object, return the file itself.
+if key and any(obj['Key'].startswith(key + '/') for obj in objs):
+    staged_dir = stage_root / key
+    if staged_dir.exists():
+        print(staged_dir)
+    else:
+        print(stage_root)
+else:
+    first = objs[0]['Key']
+    print(stage_root / Path(first).name)
+PY
+)"
+    WORKFLOW_URL="${WORKFLOW_URL%/}"
+fi
+
 if [[ -d "$WORKFLOW_URL" ]]; then
     MAIN_NF="${WORKFLOW_URL%/}/main.nf"
     [[ -f "$MAIN_NF" ]] || die "workflow dir has no main.nf: $MAIN_NF"
@@ -104,6 +176,7 @@ fi
 # --- temp files + cleanup ---------------------------------------------------
 RUNTIME_CONFIG="$(mktemp -t turbine-tes-config.XXXXXX)"
 PARAMS_SOURCE_FILE="$(mktemp -t turbine-params-source.XXXXXX)"
+export RUNTIME_CONFIG PARAMS_SOURCE_FILE
 cleanup() {
     rm -f "$RUNTIME_CONFIG" "$PARAMS_SOURCE_FILE"
     return 0
@@ -123,6 +196,74 @@ elif [[ -n "$WORKFLOW_PARAMS" ]]; then
     printf '%s\n' "$WORKFLOW_PARAMS" > "$PARAMS_SOURCE_FILE"
 else
     : > "$PARAMS_SOURCE_FILE"
+fi
+
+# When the workflow params include s3:// references, stage them into the shared
+# work dir and rewrite the JSON to the local paths Nextflow should read. The
+# runner container never talks to S3 directly for workflow execution; Nextflow
+# only sees absolute local file paths once the param block is generated.
+if [[ -s "$PARAMS_SOURCE_FILE" ]]; then
+    python3 - "$PARAMS_SOURCE_FILE" "$NXF_WORK" <<'PY'
+import json, os, sys
+from pathlib import Path
+import boto3
+from botocore.config import Config
+
+params_path = Path(sys.argv[1])
+work_root = Path(sys.argv[2])
+if not params_path.exists():
+    raise SystemExit(f'params source not found: {params_path}')
+
+with params_path.open() as fh:
+    data = json.load(fh)
+if not isinstance(data, dict):
+    raise SystemExit('WORKFLOW_PARAMS must be a JSON object of param key/value pairs')
+
+endpoint = os.environ.get('NXF_S3_ENDPOINT', '')
+access = os.environ.get('NXF_S3_ACCESS_KEY', '')
+secret = os.environ.get('NXF_S3_SECRET_KEY', '')
+region = os.environ.get('NXF_S3_REGION', 'us-east-1')
+
+staging_root = work_root / '.turbine-staged-params'
+staging_root.mkdir(parents=True, exist_ok=True)
+
+client = None
+if endpoint and access and secret:
+    client = boto3.client(
+        's3',
+        endpoint_url=endpoint,
+        aws_access_key_id=access,
+        aws_secret_access_key=secret,
+        region_name=region,
+        config=Config(signature_version='s3v4', s3={'addressing_style': 'path'}),
+    )
+
+
+def stage_value(value):
+    if not isinstance(value, str) or not value.startswith('s3://'):
+        return value
+    if client is None:
+        raise SystemExit(f'S3 workflow param {value} requires NXF_S3_* credentials')
+    parsed = value.replace('s3://', '', 1)
+    bucket, _, key = parsed.partition('/')
+    if not bucket or not key:
+        raise SystemExit(f'bad s3:// workflow param: {value}')
+    local_file = staging_root / Path(key).name
+    local_file.parent.mkdir(parents=True, exist_ok=True)
+    client.download_file(bucket, key, str(local_file))
+    return str(local_file)
+
+for key, value in list(data.items()):
+    if isinstance(value, dict):
+        data[key] = {k: stage_value(v) if isinstance(v, str) and v.startswith('s3://') else v for k, v in value.items()}
+    elif isinstance(value, list):
+        data[key] = [stage_value(v) if isinstance(v, str) and v.startswith('s3://') else v for v in value]
+    elif isinstance(value, str) and value.startswith('s3://'):
+        data[key] = stage_value(value)
+
+with params_path.open('w') as fh:
+    json.dump(data, fh)
+PY
 fi
 
 # --- build the runtime TES config (single Python step) ----------------------

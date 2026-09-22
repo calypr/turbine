@@ -132,6 +132,44 @@ func TestNextflowRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 	}
 }
 
+func TestNextflowRunTaskTreatsSingleFileWorkflowAsDirectoryInput(t *testing.T) {
+	ts, last := captureTask()
+	defer ts.Close()
+
+	req := wes.RunRequest{
+		WorkflowType:        "nextflow",
+		WorkflowTypeVersion: "1.0",
+		WorkflowUrl:         "s3://funnel/pipeline/main.nf",
+	}
+
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL, config.S3Config{})
+	if err := r.Setup(); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	if _, err := r.RunTask(req); err != nil {
+		t.Fatalf("RunTask: %v", err)
+	}
+
+	assertTaskIOCommon(t, last, ts.URL, ContainerPipelinePath)
+	inputs, _ := (*last)["inputs"].([]any)
+	if len(inputs) != 1 {
+		t.Fatalf("expected 1 input, got %v", (*last)["inputs"])
+	}
+	in, _ := inputs[0].(map[string]any)
+	if in["path"] != ContainerPipelinePath {
+		t.Fatalf("input path = %v, want %q", in["path"], ContainerPipelinePath)
+	}
+	if in["type"] != "DIRECTORY" {
+		t.Fatalf("input type = %v, want DIRECTORY", in["type"])
+	}
+
+	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
+	if env["WORKFLOW_URL"] != ContainerPipelinePath {
+		t.Fatalf("WORKFLOW_URL = %v, want %q", env["WORKFLOW_URL"], ContainerPipelinePath)
+	}
+}
+
 func TestNextflowRunTaskDeclaresS3IO(t *testing.T) {
 	ts, last := captureTask()
 	defer ts.Close()

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -64,6 +65,21 @@ func TestGetTask(t *testing.T) {
 	}
 }
 
+func TestExecutorCommandIsAlwaysSerialized(t *testing.T) {
+	task := Task{Executors: []Executor{{Image: "nextflow:latest"}}}
+	normalizeTask(&task)
+	payload, err := json.Marshal(task)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if !json.Valid(payload) {
+		t.Fatal("payload is not valid JSON")
+	}
+	if !strings.Contains(string(payload), `"command":["/usr/local/bin/turbine-nextflow-entrypoint"]`) {
+		t.Fatalf("marshal payload missing required non-empty command array: %s", payload)
+	}
+}
+
 func TestIsTerminal(t *testing.T) {
 	terminal := []string{StatusComplete, StatusExecutorErr, StatusSystemErr,
 		StatusCanceled, StatusCanceling, StatusPreempted}
@@ -87,3 +103,4 @@ func TestClientURLJoin(t *testing.T) {
 		t.Fatalf("url = %q, want http://host:8000/ga4gh/tes/v1/tasks", got)
 	}
 }
+

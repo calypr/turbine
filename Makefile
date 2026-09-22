@@ -108,6 +108,10 @@ test:
 	GOCACHE="$(GOCACHE)" go clean -testcache
 	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test -v ./...
 
+.PHONY: test-runner
+test-runner:
+	@python3 test/test-runner.py $(ARGS)
+
 .PHONY: test-unit
 test-unit:
 	GOCACHE="$(GOCACHE)" go clean -testcache

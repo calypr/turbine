@@ -32,7 +32,9 @@ RUN chmod +x /usr/local/bin/turbine-nextflow-entrypoint \
 # ($NXF_HOME/plugins, i.e. /.nextflow/plugins in the base image) before the
 # TES executor becomes available. Install it now so the image is self-contained
 # and needs no network at run time.
-RUN nextflow plugin install "nf-ga4gh@${NF_GA4GH_VERSION}"
+RUN nextflow plugin install "nf-ga4gh@${NF_GA4GH_VERSION}" \
+    && python3 -m ensurepip --upgrade \
+    && python3 -m pip install --no-cache-dir boto3
 
 # The base image ships its framework (NXF_HOME, /.nextflow) root-owned and
 # root-only (the one-jar is mode 0600), so the image only works as root. Nextflow
