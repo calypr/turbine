@@ -357,12 +357,10 @@ runner-nextflow-local:
 	  $(MAKE) runner-nextflow; \
 	fi; \
 	echo "Running Nextflow runner end-to-end (S3 pipeline + input) against a local Funnel TES server..."; \
-	$(S3_ENV) \
-	RUNNER_IMAGE="$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" \
-	RUNNER_TEST_WORKSPACE="$(RUNNER_TEST_WORKSPACE)" \
-	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	FUNNEL_GET="$(FUNNEL_GET)" FUNNEL_VERSION="$(FUNNEL_VERSION)" \
-	bash "$(RUNNER_NF_DIR)/local-test.sh"
+	python3 test/test-runner.py \
+	  --runner-image "$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" \
+	  --workdir "$(RUNNER_TEST_WORKSPACE)" \
+	  test
 
 .PHONY: runner-nextflow-clean
 runner-nextflow-clean:
@@ -457,7 +455,6 @@ FUNNEL_ALLOWED_DIRS ?= $(FUNNEL_WORKDIR)
 
 # --- local S3 (S2) backend ---
 S3_ENABLED ?= 1
-S2_SCRIPT ?= $(TEST_DIR)/s2.sh
 S2_WORKDIR ?= $(PWD)/.s2
 S2_BIN ?= $(S2_WORKDIR)/bin/s2-server
 S2_PORT ?= 9000
@@ -473,7 +470,7 @@ S2_SRC ?= $(S2_WORKDIR)/src
 S2_BUILD ?=
 S3_ENDPOINT_HOST ?= 127.0.0.1
 
-# Pass the full S3/S2 environment to funnel.sh so it and its s2.sh subprocess
+# Pass the full S3/S2 environment to funnel.sh so it and its Python S2 subprocess
 # agree on where the local S3 backend lives.
 S3_ENV := S3_ENABLED="$(S3_ENABLED)" S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" \
 	S2_PORT="$(S2_PORT)" S2_USER="$(S2_USER)" S2_PASSWORD="$(S2_PASSWORD)" \
@@ -519,8 +516,8 @@ funnel-clean:
 # =============================================================================
 # S2 — local S3-compatible server (standalone lifecycle)
 #
-# Managed by test/s2.sh. Build from source at a pinned commit (the kellrott/s2
-# fork carrying the minio-go SigV4 fix) or point S2_BUILD at a prebuilt binary.
+# Managed by test/test-runner.py s2. Build from source at a pinned commit (the
+# kellrott/s2 fork carrying the minio-go SigV4 fix) or use S2_BUILD.
 # =============================================================================
 .PHONY: s2
 s2: s2-ensure
@@ -529,7 +526,7 @@ s2: s2-ensure
 s2-ensure:
 	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" S2_REPO="$(S2_REPO)" \
 	S2_COMMIT="$(S2_COMMIT)" S2_SRC="$(S2_SRC)" S2_BUILD="$(S2_BUILD)" \
-	bash "$(S2_SCRIPT)" ensure
+	python3 test/test-runner.py s2 ensure
 
 .PHONY: s2-run
 s2-run:
@@ -537,7 +534,7 @@ s2-run:
 	S2_USER="$(S2_USER)" S2_PASSWORD="$(S2_PASSWORD)" S2_BUCKET="$(S2_BUCKET)" \
 	S2_ROOT="$(S2_ROOT)" S2_REPO="$(S2_REPO)" S2_COMMIT="$(S2_COMMIT)" \
 	S2_SRC="$(S2_SRC)" S2_BUILD="$(S2_BUILD)" \
-	bash "$(S2_SCRIPT)" run
+	python3 test/test-runner.py s2 run
 
 .PHONY: s2-start
 s2-start:
@@ -545,19 +542,19 @@ s2-start:
 	S2_USER="$(S2_USER)" S2_PASSWORD="$(S2_PASSWORD)" S2_BUCKET="$(S2_BUCKET)" \
 	S2_ROOT="$(S2_ROOT)" S2_REPO="$(S2_REPO)" S2_COMMIT="$(S2_COMMIT)" \
 	S2_SRC="$(S2_SRC)" S2_BUILD="$(S2_BUILD)" \
-	bash "$(S2_SCRIPT)" start
+	python3 test/test-runner.py s2 launch
 
 .PHONY: s2-stop
 s2-stop:
 	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" \
-	bash "$(S2_SCRIPT)" stop
+	python3 test/test-runner.py s2 stop
 
 .PHONY: s2-status
 s2-status:
 	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" S2_PORT="$(S2_PORT)" \
-	bash "$(S2_SCRIPT)" status
+	python3 test/test-runner.py s2 status
 
 .PHONY: s2-clean
 s2-clean:
 	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" \
-	bash "$(S2_SCRIPT)" clean
+	python3 test/test-runner.py s2 clean

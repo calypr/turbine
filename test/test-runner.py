@@ -7,11 +7,12 @@ Subcommand CLI (the subcommand is required):
           upload the workflow and input, submit a WES run, poll to a terminal
           state, and tear the services down (unless --keep is set).
   launch  Start S2, Funnel, and Turbine detached (they survive this process
-          exiting), write a PID file per service under the workdir, print a
-          summary, and exit.
+      exiting), write a PID file per service under the workdir, print a
+      summary, and exit. Use ``launch s2`` to launch only S2.
   stop    Read the PID files written by `launch` and stop the services in
           reverse order (Turbine -> Funnel -> S2). Idempotent: a missing PID
           file is reported and skipped.
+  s2      Manage S2 directly: ``s2 ensure|launch|run|stop|status|version|clean``.
 
 All configuration flags are GLOBAL (they appear before the subcommand) and are
 merged with this precedence: built-in defaults < YAML file (--config) < CLI flag.
@@ -25,6 +26,7 @@ import json
 import mimetypes
 import os
 import signal
+import shutil
 import socket
 import subprocess
 import sys
@@ -37,6 +39,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib import request
+from urllib.parse import urlparse
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -49,11 +52,11 @@ DEFAULTS: Dict[str, Any] = {
     "turbine": "./turbine",
     "turbine_port": 9080,
     "funnel_port": 8000,
-    "s2_port": 9000,
-    "s2_user": "s2user",
-    "s2_pass": "s2pass",
+    "s2_port": int(os.environ.get("S2_PORT", "9000")),
+    "s2_user": os.environ.get("S2_USER", "s2user"),
+    "s2_pass": os.environ.get("S2_PASSWORD", "s2pass"),
     "s3_region": "us-east-1",
-    "bucket": "funnel",
+    "bucket": os.environ.get("S2_BUCKET", "funnel"),
     "output_prefix": "runs",
     "runner_image": "quay.io/calypr/turbine-nextflow:local",
     "workflow_file": "runners/nextflow/test/main.nf",
@@ -61,6 +64,12 @@ DEFAULTS: Dict[str, Any] = {
     "timeout": 300,
     "keep": False,
     "workdir": str(DEFAULT_WORKDIR),
+    "s2_workdir": os.environ.get("S2_WORKDIR", str(REPO_ROOT / ".s2")),
+    "s2_repo": os.environ.get("S2_REPO", "https://github.com/kellrott/s2"),
+    "s2_commit": os.environ.get("S2_COMMIT", "5be530006e81201bb6bbebe5fccf5aa5ddb65ddf"),
+    "s2_src": os.environ.get("S2_SRC", ""),
+    "s2_build": os.environ.get("S2_BUILD", ""),
+    "s2_console": os.environ.get("S2_CONSOLE", "0") == "1",
 }
 
 
@@ -210,12 +219,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--runner-s3-endpoint", dest="runner_s3_endpoint")
     parser.add_argument("--timeout", type=int)
     parser.add_argument("--workdir")
+    parser.add_argument("--s2-workdir", dest="s2_workdir")
+    parser.add_argument("--s2-repo", dest="s2_repo")
+    parser.add_argument("--s2-commit", dest="s2_commit")
+    parser.add_argument("--s2-src", dest="s2_src")
+    parser.add_argument("--s2-build", dest="s2_build")
+    parser.add_argument("--s2-console", action="store_true", default=None, dest="s2_console")
 
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
     p_test = sub.add_parser("test", help="Run the full end-to-end test (start services, submit a run, poll, teardown).")
     p_test.add_argument("--keep", action="store_true", default=None, help="Leave the services running after the test completes.")
-    sub.add_parser("launch", help="Start S2, Funnel, and Turbine detached and exit.")
+    p_launch = sub.add_parser("launch", help="Start S2, Funnel, and Turbine detached and exit.")
+    p_launch.add_argument("target", nargs="?", choices=("all", "s2"), default="all")
     sub.add_parser("stop", help="Stop services previously started by 'launch' (reads PID files from the workdir).")
+    p_s2 = sub.add_parser("s2", help="Manage the local S2-compatible S3 server.")
+    p_s2.add_argument("action", choices=("ensure", "launch", "run", "stop", "status", "version", "clean"))
 
     args = parser.parse_args()
     args.keep = getattr(args, "keep", None)
@@ -223,6 +241,8 @@ def parse_args() -> argparse.Namespace:
     # Preserve non-DEFAULTS fields carried by the parsed namespace (the
     # subcommand and the config path) so the rebuilt namespace below keeps them.
     command = getattr(args, "command", None)
+    action = getattr(args, "action", None)
+    target = getattr(args, "target", None)
     config = getattr(args, "config", None)
 
     # Merge with this precedence: built-in defaults < YAML file < CLI flag.
@@ -241,6 +261,8 @@ def parse_args() -> argparse.Namespace:
     values["keep"] = bool(keep)
 
     values["command"] = command
+    values["action"] = action
+    values["target"] = target
     values["config"] = config
 
     return argparse.Namespace(**values)
@@ -262,13 +284,166 @@ def detect_docker_gateway() -> str:
     return "host.docker.internal"
 
 
+def s2_paths(args: argparse.Namespace) -> Dict[str, Path]:
+    workdir = Path(args.s2_workdir).resolve()
+    configured_binary = args.s2_build or os.environ.get("S2_BIN", "")
+    return {
+        "workdir": workdir,
+        "binary": Path(configured_binary) if configured_binary else workdir / "bin" / "s2-server",
+        "source": Path(args.s2_src).resolve() if args.s2_src else workdir / "src",
+        "root": Path(os.environ.get("S2_ROOT", str(workdir / "data"))).resolve(),
+        "pid": workdir / "s2.pid",
+        "log": workdir / "s2.log",
+    }
+
+
+def s2_running(paths: Dict[str, Path]) -> Optional[int]:
+    try:
+        pid = int(paths["pid"].read_text(encoding="utf-8").strip())
+        os.kill(pid, 0)
+        return pid
+    except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
+        return None
+
+
+def s2_port_open(port: int) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1):
+            return True
+    except OSError:
+        return False
+
+
+def s2_ensure_binary(args: argparse.Namespace) -> Path:
+    paths = s2_paths(args)
+    binary = paths["binary"]
+    if binary.is_file() and os.access(binary, os.X_OK):
+        return binary
+    if args.s2_build:
+        raise FileNotFoundError(f"S2_BUILD is not an executable file: {args.s2_build}")
+
+    if shutil.which("go") is None or shutil.which("git") is None:
+        raise RuntimeError("building S2 requires both go and git")
+    source = paths["source"]
+    if not (source / ".git").is_dir():
+        if source.exists():
+            shutil.rmtree(source)
+        source.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "clone", "--quiet", "--no-checkout", args.s2_repo, str(source)], check=True)
+    subprocess.run(["git", "-C", str(source), "fetch", "--quiet", "--depth", "1", "origin", args.s2_commit], check=True)
+    subprocess.run(["git", "-C", str(source), "checkout", "--quiet", "FETCH_HEAD"], check=True)
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["go", "build", "-o", str(binary), "./cmd/s2-server"], cwd=source, check=True)
+    return binary
+
+
+def s2_environment(args: argparse.Namespace, paths: Dict[str, Path]) -> Dict[str, str]:
+    env = dict(os.environ)
+    env.update({
+        "S2_SERVER_USER": args.s2_user,
+        "S2_SERVER_PASSWORD": args.s2_pass,
+        "S2_SERVER_BUCKETS": args.bucket,
+        "S2_SERVER_ROOT": str(paths["root"]),
+        "S2_SERVER_CONSOLE_LISTEN": ":9001" if args.s2_console else "",
+    })
+    return env
+
+
+def s2_start(args: argparse.Namespace) -> int:
+    paths = s2_paths(args)
+    existing = s2_running(paths)
+    if existing is not None:
+        print(f"S2 already running (pid {existing} on :{args.s2_port})")
+        return 0
+    binary = s2_ensure_binary(args)
+    paths["root"].mkdir(parents=True, exist_ok=True)
+    paths["workdir"].mkdir(parents=True, exist_ok=True)
+    with paths["log"].open("wb") as log:
+        process = subprocess.Popen(
+            [str(binary), "-listen", f":{args.s2_port}"],
+            cwd=str(REPO_ROOT),
+            env=s2_environment(args, paths),
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    paths["pid"].write_text(f"{process.pid}\n", encoding="utf-8")
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if s2_port_open(args.s2_port):
+            print(f"S2 started (pid {process.pid}) on 127.0.0.1:{args.s2_port}")
+            return 0
+        if process.poll() is not None:
+            break
+        time.sleep(0.5)
+    paths["pid"].unlink(missing_ok=True)
+    tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-2000:]
+    raise RuntimeError(f"S2 did not start on :{args.s2_port}\n{tail}")
+
+
+def s2_stop(args: argparse.Namespace) -> int:
+    paths = s2_paths(args)
+    pid = s2_running(paths)
+    if pid is None:
+        paths["pid"].unlink(missing_ok=True)
+        print("S2 is not running")
+        return 0
+    os.kill(pid, signal.SIGTERM)
+    deadline = time.time() + 10
+    while time.time() < deadline and s2_running(paths) is not None:
+        time.sleep(0.2)
+    if s2_running(paths) is not None:
+        os.kill(pid, signal.SIGKILL)
+    paths["pid"].unlink(missing_ok=True)
+    print(f"S2 stopped (pid {pid})")
+    return 0
+
+
+def cmd_s2(args: argparse.Namespace) -> int:
+    paths = s2_paths(args)
+    if args.action == "ensure":
+        print(s2_ensure_binary(args))
+        return 0
+    if args.action == "launch":
+        return s2_start(args)
+    if args.action == "run":
+        binary = s2_ensure_binary(args)
+        paths["root"].mkdir(parents=True, exist_ok=True)
+        return subprocess.run(
+            [str(binary), "-listen", f":{args.s2_port}"],
+            cwd=str(REPO_ROOT),
+            env=s2_environment(args, paths),
+        ).returncode
+    if args.action == "stop":
+        return s2_stop(args)
+    if args.action == "status":
+        if not s2_port_open(args.s2_port):
+            print(f"S2 S3 API is not running on 127.0.0.1:{args.s2_port}")
+            return 1
+        pid = s2_running(paths)
+        suffix = f" (managed pid {pid})" if pid is not None else ""
+        print(f"S2 S3 API is up on 127.0.0.1:{args.s2_port}{suffix}")
+        return 0
+    if args.action == "version":
+        binary = s2_ensure_binary(args)
+        result = subprocess.run([str(binary), "version"], capture_output=True, text=True)
+        if result.returncode != 0:
+            result = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
+        print(result.stdout.strip() or result.stderr.strip() or "s2-server does not expose a version")
+        return 0
+    s2_stop(args)
+    shutil.rmtree(paths["workdir"], ignore_errors=True)
+    print(f"Removed S2 workdir {paths['workdir']}")
+    return 0
+
+
 def preflight_core(args: argparse.Namespace) -> None:
-    s2_bin = REPO_ROOT / ".s2" / "bin" / "s2-server"
+    s2_bin = s2_paths(args)["binary"]
     funnel_bin = REPO_ROOT / ".funnel" / "bin" / "funnel"
     turbine_bin = ensure_repo_relative(args.turbine)
 
     if not s2_bin.exists():
-        raise FileNotFoundError("S2 binary is missing. Run: bash test/s2.sh ensure")
+        raise FileNotFoundError("S2 binary is missing. Run: python3 test/test-runner.py s2 ensure")
     if not funnel_bin.exists():
         raise FileNotFoundError("Funnel binary is missing. Run: bash test/funnel.sh ensure")
     if not turbine_bin.exists():
@@ -446,11 +621,45 @@ def poll_run(args: argparse.Namespace, run_id: str) -> str:
 
 
 def read_log_dir(args: argparse.Namespace, run_id: str) -> str:
-    url = f"http://127.0.0.1:{args.turbine_port}/ga4gh/wes/v1/runs/{run_id}"
+    url = f"http://127.0.0.1:{args.turbine_port}/ga4gh/wes/v1/runs/{run_id}/log"
     with request.urlopen(url, timeout=20) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
     outs = payload.get("outputs") or {}
     return str(outs.get("dir", ""))
+
+
+def verify_outputs(args: argparse.Namespace, output_dir: str, expected: Dict[str, str]) -> None:
+    parsed = urlparse(output_dir)
+    if parsed.scheme != "s3" or not parsed.netloc or not parsed.path.strip("/"):
+        raise RuntimeError(f"WES returned an invalid output directory: {output_dir!r}")
+
+    try:
+        import boto3  # type: ignore
+        from botocore.config import Config  # type: ignore
+    except ImportError as exc:  # pragma: no cover - environment guard
+        raise RuntimeError("boto3 is required to verify S3 outputs") from exc
+
+    endpoint = args.runner_s3_endpoint
+    if endpoint == "auto":
+        endpoint = "http://%s:%d" % (detect_docker_gateway(), args.s2_port)
+    client = boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=args.s2_user,
+        aws_secret_access_key=args.s2_pass,
+        region_name=args.s3_region,
+        config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+    )
+    prefix = parsed.path.strip("/")
+    for name, digest in expected.items():
+        key = f"{prefix}/checksums.{name}"
+        try:
+            body = client.get_object(Bucket=parsed.netloc, Key=key)["Body"].read().decode("utf-8")
+        except Exception as exc:
+            raise RuntimeError(f"missing S3 output s3://{parsed.netloc}/{key}") from exc
+        actual = body.split()[0] if body.split() else ""
+        if actual != digest:
+            raise RuntimeError(f"checksum mismatch for {name}: expected {digest}, got {actual}")
 
 
 def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
@@ -525,8 +734,15 @@ def cmd_test(args: argparse.Namespace) -> int:
 
         run_id = submit_run(args, workflow_url, input_url)
         final_state = poll_run(args, run_id)
+        if final_state != "COMPLETE":
+            raise RuntimeError(f"workflow {run_id} ended in {final_state}")
         output_dir = read_log_dir(args, run_id)
-        print(f"run_id={run_id} state={final_state} output_dir={output_dir}")
+        verify_outputs(args, output_dir, {
+            "md5": md5sum(payload),
+            "sha1": sha1sum(payload),
+            "sha256": sha256sum(payload),
+        })
+        print(f"run_id={run_id} state={final_state} output_dir={output_dir} checksums=ok")
         return 0
     except Exception as exc:
         print(f"harness failed: {exc}", file=sys.stderr)
@@ -555,6 +771,8 @@ def _pid_alive(pid: int) -> bool:
 
 
 def cmd_launch(args: argparse.Namespace) -> int:
+    if args.target == "s2":
+        return s2_start(args)
     workdir = Path(args.workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
 
@@ -642,6 +860,7 @@ COMMANDS = {
     "test": cmd_test,
     "launch": cmd_launch,
     "stop": cmd_stop,
+    "s2": cmd_s2,
 }
 
 

@@ -131,14 +131,10 @@ digests of the uploaded input.
 
 This validates the exact shape the Turbine WES→TES bridge must emit for a
 remote workflow: a `s3://` `WORKFLOW_URL` plus a `s3://` file reference inside
-`WORKFLOW_PARAMS`. It is a **thin, Nextflow-specific wrapper**
-([`local-test.sh`](local-test.sh)) over a shared, runner-agnostic harness in
-[`test/runner-test.sh`](../../test/runner-test.sh) — the same "run a runner
-against a local Funnel TES server" core every workflow runner reuses. The
-wrapper only defines the Nextflow contract (the `nf-ga4gh` env, the S3 access
-env, the `s3://` URL/params, the pre-run S2 upload, and the checksum
-assertion) and then `source`s the harness. The next runner just needs its own
-small contract file.
+`WORKFLOW_PARAMS`. The full flow is driven by
+[`test/test-runner.py`](../../test/test-runner.py), which starts S2, Funnel, and
+Turbine, uploads the test inputs, submits the WES run, and verifies the checksum
+objects in S3.
 
 ```bash
 make runner-nextflow            # build once (rebuild after Dockerfile/entrypoint changes)
@@ -158,9 +154,9 @@ Requires a running Docker daemon and the `quay.io/nextflow/bash` image
 > URLs in the TES tasks it submits. S2 is built from source at the `kellrott/s2`
 > fork (upstream PR `mojatter/s2#204` fixes the minio-go SigV4 write path that
 > breaks the stock image). Set `S3_ENABLED=0` to run a pure local-storage
-> harness instead. Lifecycle is managed by [`test/s2.sh`](../../test/s2.sh)
-> (`make s2-ensure`, `s2-run`, `s2-status`, `s2-clean`); the full set of `S2_*`
-> / `S3_ENABLED` env overrides is documented there and in the Makefile.
+> harness instead. Lifecycle is managed by `python3 test/test-runner.py s2`
+> and the `make s2-*` targets; the full set of `S2_*` / `S3_ENABLED` env
+> overrides is documented in the Makefile.
 
 > **Where the outputs land (TES executor):** under `nf-ga4gh`, emitted files are
 > surfaced in the **shared TES task work dir** (the identity-mounted work dir),

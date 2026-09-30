@@ -184,9 +184,9 @@ up **#8** opportunistically.
    auth, work/out dirs), normalize values, and invoke the engine.
 3. **`tes.config.tpl`** (engine runners only) — single source of truth for TES executor
    wiring; `{{...}}` placeholders substituted by the entrypoint at runtime.
-4. **`local-test.sh`** — a thin runner-specific wrapper that defines the contract
-   (`runner_env`, `runner_assert` required; `runner_name`/`runner_check`/`runner_mounts`
-   optional) and then `source`s the shared `test/runner-test.sh` harness.
+4. **`test/test-runner.py`** — the local end-to-end harness. It starts S2, Funnel,
+   and Turbine, uploads the workflow and input, submits a WES run, and verifies
+   the resulting S3 checksums.
 5. **`test/`** — a minimal smoke pipeline used by the local test.
 6. **`README.md`** — the environment contract (full variable table) and the `tesTask`
    JSON Turbine must emit to launch the runner.
@@ -242,7 +242,7 @@ a mock. Two background services back it:
   not di-d. Managed by [`test/funnel.sh`](test/funnel.sh).
 - **S2** ([mojatter/s2](https://github.com/mojatter/s2), a MinIO-compatible S3
   server) — lets runners exercise `s3://` inputs/outputs locally with no AWS account.
-  Managed by [`test/s2.sh`](test/s2.sh).
+   Managed by `python3 test/test-runner.py s2` and the `make s2-*` targets.
 
 > **Gotcha — S2 is pinned to a fork.** It builds from the `kellrott/s2` fork at
 > commit `5be530006e81201bb6bbebe5fccf5aa5ddb65ddf` (upstream PR
@@ -250,26 +250,24 @@ a mock. Two background services back it:
 > **minio-go** (Funnel's S3 client) on `PUT` writes. **Do not "fix" this to the stock
 > image** — that reintroduces the bug.
 
-The shared harness is [`test/runner-test.sh`](test/runner-test.sh): a
-**runner-agnostic** driver. Each `runners/<engine>/local-test.sh` defines a small
-**contract** (`runner_env` and `runner_assert` are required; `runner_name`,
-`runner_check`, `runner_mounts` are optional) and then `source`s the harness, which
-starts S2 (if `S3_ENABLED=1`) → starts Funnel → runs the runner image (reaching Funnel
-over `host.docker.internal:8000`) → calls `runner_assert` on the output dir → cleans up.
+The local end-to-end harness is [`test/test-runner.py`](test/test-runner.py).
+It starts S2, Funnel, and Turbine, uploads the Nextflow workflow and deterministic
+input, submits the WES run, waits for `COMPLETE`, and verifies the three checksum
+objects in the reported S3 output directory.
 
 ```mermaid
 sequenceDiagram
-    participant T as runner-test.sh
+   participant T as test-runner.py
     participant S2 as S2 (:9000)
     participant F as Funnel (:8000)
     participant R as runner container
     T->>S2: start local S3 (S3_ENABLED=1)
     T->>F: start Funnel (native), wait for /service-info
-    T->>R: docker run <runner image> (TES_ENDPOINT=host.docker.internal:8000)
+   T->>R: Turbine submits runner image to Funnel
     R->>F: submit per-step TES tasks
     F->>R: run each step via host docker
-    R->>T: outputs in shared work dir
-    T->>T: runner_assert $OUT_HOST
+   R->>T: WES reaches COMPLETE
+   T->>T: verify checksum objects in S3
 ```
 
 Set **`S3_ENABLED=0`** to run a pure local-storage harness (no S3).
@@ -285,7 +283,7 @@ make runner-echo-clean       # remove image + .runner-test
 make runner-nextflow         # build quay.io/calypr/turbine-nextflow:local
 make runner-nextflow-local   # start Funnel + S2, run smoke pipeline, assert upper.txt
 make runner-nextflow-clean   # remove image + .runner-test + test container
-# or directly: bash runners/nextflow/local-test.sh
+# or directly: python3 test/test-runner.py test
 ```
 
 ### Standalone Funnel / S2 lifecycle

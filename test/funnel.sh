@@ -37,8 +37,9 @@
 #                       (default ${FUNNEL_WORKDIR}).
 #
 # Local S3 (S2) backend — Funnel is connected to a local S3 server by default so
-# runners' `s3://` inputs/outputs work in local testing. Managed by the sibling
-# test/s2.sh. Set S3_ENABLED=0 to opt out and run a pure local-storage Funnel.
+# runners' `s3://` inputs/outputs work in local testing. Managed by the S2
+# subcommand in test/test-runner.py. Set S3_ENABLED=0 to opt out and run a pure
+# local-storage Funnel.
 #   S3_ENABLED         Enable the local S3 backend (default 1). 0 disables S3.
 #   S2_PORT            S2 S3 API port (default 9000).
 #   S2_USER            S2 access key (default "s2user").
@@ -67,8 +68,8 @@ FUNNEL_RPC_PORT="${FUNNEL_RPC_PORT:-9090}"
 # --- local S3 (S2) backend ---------------------------------------------------
 # Funnel is connected to a local S3 server by default so workflow runners'
 # `s3://` inputs/outputs work in local testing without a real AWS account. The
-# S2 server lifecycle (build/start/stop) lives in the sibling s2.sh and is
-# driven as a subprocess (see s2_run below). Set S3_ENABLED=0 to run a pure
+# S2 server lifecycle (build/start/stop) lives in test-runner.py and is driven
+# as a subprocess (see s2_run below). Set S3_ENABLED=0 to run a pure
 # local-storage Funnel (no S3) as before.
 S3_ENABLED="${S3_ENABLED:-1}"
 S2_PORT="${S2_PORT:-9000}"
@@ -84,17 +85,10 @@ S2_BUILD="${S2_BUILD:-}"
 S2_SRC="${S2_SRC:-${S2_WORKDIR}/src}"
 # Point Funnel at S2 on the host loopback (Funnel is a host process in this flow).
 S3_ENDPOINT_HOST="${S3_ENDPOINT_HOST:-127.0.0.1}"
-S2_SCRIPT="${S2_SCRIPT:-$(dirname "${BASH_SOURCE[0]}")/s2.sh}"
-
-# Run the S2 lifecycle script as a subprocess (it is a self-contained tool, the
-# same way the Makefile drives this script). A fixed environment is passed so
-# the start/stop/status calls always agree on where the instance lives.
+# Run the S2 lifecycle through the Python harness. Environment variables are
+# inherited so the start/stop/status calls agree on where the instance lives.
 s2_run() {
-  S2_WORKDIR="${S2_WORKDIR}" S2_BIN="${S2_BIN}" S2_PORT="${S2_PORT}" \
-  S2_USER="${S2_USER}" S2_PASSWORD="${S2_PASSWORD}" S2_BUCKET="${S2_BUCKET}" \
-  S2_ROOT="${S2_ROOT}" S2_REPO="${S2_REPO}" S2_COMMIT="${S2_COMMIT}" \
-  S2_SRC="${S2_SRC}" S2_BUILD="${S2_BUILD}" \
-    bash "${S2_SCRIPT}" "$@"
+  python3 "${REPO_ROOT}/test/test-runner.py" s2 "$@"
 }
 
 log() { printf '\033[1;34m[funnel]\033[0m %s\n' "$*"; }
@@ -358,7 +352,7 @@ Subcommands:
 Environment: FUNNEL_VERSION, FUNNEL_WORKDIR, FUNNEL_BIN, FUNNEL_GET (fetch|build),
              FUNNEL_HOST, FUNNEL_HTTP_PORT, FUNNEL_RPC_PORT, FUNNEL_ALLOWED_DIRS
              S3_ENABLED (default 1), S2_PORT, S2_USER, S2_PASSWORD, S2_BUCKET,
-             S2_WORKDIR, S2_REPO, S2_COMMIT  (local S3 via S2, see test/s2.sh)
+             S2_WORKDIR, S2_REPO, S2_COMMIT  (local S3 via test-runner.py s2)
 USAGE
 }
 

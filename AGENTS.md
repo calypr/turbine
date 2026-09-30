@@ -64,9 +64,9 @@ to build or run Turbine itself (generated bindings are committed).
   `server/watcher.go` (submit/poll loop).
 - **Persistence seam:** `dbi/interface.go` + `dbi/memory.go`.
 - **New runner image:** copy the `runners/nextflow/` template
-  (`Dockerfile`, `entrypoint.sh`, `tes.config.tpl`, `local-test.sh`, `test/`,
-  README) — see `DEVELOP.md §2` "Building a new runner". `runners/echo/` is the
-  trivial reference executor.
+  (`Dockerfile`, `entrypoint.sh`, `tes.config.tpl`, `test/`, README) — see
+  `DEVELOP.md §2` "Building a new runner". `test/test-runner.py` is the local
+  Nextflow integration harness. `runners/echo/` is the trivial reference executor.
 
 ## Still to build (per `DEVELOP.md §2`, updated to match the code)
 
