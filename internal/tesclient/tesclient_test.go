@@ -103,4 +103,3 @@ func TestClientURLJoin(t *testing.T) {
 		t.Fatalf("url = %q, want http://host:8000/ga4gh/tes/v1/tasks", got)
 	}
 }
-

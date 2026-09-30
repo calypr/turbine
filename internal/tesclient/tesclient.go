@@ -124,8 +124,11 @@ type Task struct {
 type TaskStatus struct {
 	// ID is the task id echoed back by the server.
 	ID string `json:"id"`
-	// Status is one of the Status* constants above.
-	Status string `json:"status"`
+	// Status is one of the Status* constants above. The GA4GH TES wire field
+	// for this is "state" (e.g. Funnel's GET /tasks/{id} response), not
+	// "status" — don't rename the JSON tag back without re-checking a live
+	// Funnel response.
+	Status string `json:"state"`
 	// Message is a human-readable status message, when the server provides one.
 	Message string `json:"message,omitempty"`
 }

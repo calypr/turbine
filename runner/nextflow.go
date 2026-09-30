@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
+	"strings"
 	"time"
 
 	"github.com/calypr/turbine/apigen/server/wes"
@@ -118,9 +120,12 @@ func (r *NextflowRunner) Status(backendID string) (wes.State, error) {
 // materialize the s3:// workflow and copy out s3:// results.
 //
 // Layout (container-side, all under /turbine):
-//   - /turbine/pipeline  DIRECTORY input  (Funnel downloads the s3:// workflow here, ro)
+//   - /turbine/pipeline           DIRECTORY input, when workflow_url is a
+//     directory prefix (Funnel downloads the s3:// workflow tree here, ro)
+//   - /turbine/pipeline/<name>    FILE input, when workflow_url is a single
+//     object (e.g. main.nf); Funnel downloads it straight to that path
 //   - /turbine/outputs   DIRECTORY output (publishDir writes the workflow artifacts here;
-//                        Funnel uploads to s3://<OutputBucket>/<OutputPrefix>/runs/<runID>/)
+//     Funnel uploads to s3://<OutputBucket>/<OutputPrefix>/runs/<runID>/)
 //   - /turbine/work      Nextflow -work-dir  (rw volume declared on Task.Volumes)
 //
 // WORKFLOW_URL, NXF_WORK, NXF_OUT env vars are set to those container paths so
@@ -129,20 +134,29 @@ func (r *NextflowRunner) buildTask(task wes.RunRequest) tesclient.Task {
 	workflowPath := ContainerPipelinePath
 	workflowType := "DIRECTORY"
 	if isS3URL(task.WorkflowUrl) {
-		// Funnel materializes an s3:// workflow input into the pipeline root, even
-		// when the source object is a single file like s3://bucket/pipeline/main.nf.
-		// The entrypoint resolves the actual main.nf as
-		//   <workflowPath>/main.nf
-		// for both directory and file-backed sources, so the task must declare the
-		// mounted local path as a DIRECTORY input.
-		workflowPath = ContainerPipelinePath
-		workflowType = "DIRECTORY"
+		// A workflow_url pointing at a single object (e.g.
+		// s3://bucket/pipeline/main.nf) must be declared as a FILE input placed
+		// at the exact container path. Funnel's DIRECTORY input handling lists
+		// the URL as a prefix; when the "prefix" is actually the full object key
+		// (no trailing content to trim), it degenerates and materializes the
+		// file under a mangled path built from the whole URL instead of just the
+		// object's basename — so declaring it as FILE (which downloads straight
+		// to Path, no listing) sidesteps that. A trailing-slash / extensionless
+		// workflow_url is treated as a real directory prefix (a multi-file
+		// pipeline) and keeps the DIRECTORY behavior.
+		if isSingleObjectURL(task.WorkflowUrl) {
+			workflowPath = ContainerPipelinePath + "/" + path.Base(task.WorkflowUrl)
+			workflowType = "FILE"
+		} else {
+			workflowPath = ContainerPipelinePath
+			workflowType = "DIRECTORY"
+		}
 	}
 	env := map[string]string{
-		"TES_ENDPOINT":    r.TesEndpoint,
-		"WORKFLOW_URL":    workflowPath,
-		"NXF_WORK":        ContainerWorkPath,
-		"NXF_OUT":         ContainerOutPath,
+		"TES_ENDPOINT": r.TesEndpoint,
+		"WORKFLOW_URL": workflowPath,
+		"NXF_WORK":     ContainerWorkPath,
+		"NXF_OUT":      ContainerOutPath,
 	}
 	if r.S3.AccessKey != "" && r.S3.Endpoint != "" {
 		region := r.S3.Region
@@ -196,10 +210,10 @@ func (r *NextflowRunner) buildTask(task wes.RunRequest) tesclient.Task {
 		Executors: []tesclient.Executor{
 			{Image: r.Image, Command: []string{"/usr/local/bin/turbine-nextflow-entrypoint"}, Env: env, IgnoreError: &ignoreErr},
 		},
-		Inputs:    inputs,
-		Outputs:   outputs,
-		Volumes:   volumes,
-		Tags:      tagsFromPtr(task.Tags),
+		Inputs:  inputs,
+		Outputs: outputs,
+		Volumes: volumes,
+		Tags:    tagsFromPtr(task.Tags),
 	}
 }
 
@@ -238,11 +252,14 @@ func isS3URL(url string) bool {
 	return len(url) >= 5 && url[:5] == "s3://"
 }
 
-func s3WorkflowLocalPath(url string) string {
-	// Funnel materializes both directory and single-file s3:// workflow sources at
-	// the shared pipeline root; the entrypoint resolves the actual main.nf under
-	// that directory. Keep the helper stable for callers/tests, but always return
-	// the root directory path so the runner can look for
-	// <ContainerPipelinePath>/main.nf.
-	return ContainerPipelinePath
+// isSingleObjectURL reports whether an s3:// workflow_url identifies a single
+// object (e.g. "s3://bucket/pipeline/main.nf") as opposed to a directory
+// prefix (e.g. "s3://bucket/pipeline" or "s3://bucket/pipeline/"). It uses the
+// presence of a file extension on the final path segment as the heuristic,
+// since S3 has no real directories.
+func isSingleObjectURL(url string) bool {
+	if strings.HasSuffix(url, "/") {
+		return false
+	}
+	return strings.Contains(path.Base(url), ".")
 }

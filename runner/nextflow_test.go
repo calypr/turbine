@@ -24,7 +24,7 @@ func captureTask() (*httptest.Server, *map[string]any) {
 			return
 		}
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": "task-42", "status": "RUNNING"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "task-42", "state": "RUNNING"})
 	})
 	ts := httptest.NewServer(mux)
 	return ts, &last
@@ -132,7 +132,7 @@ func TestNextflowRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 	}
 }
 
-func TestNextflowRunTaskTreatsSingleFileWorkflowAsDirectoryInput(t *testing.T) {
+func TestNextflowRunTaskDeclaresSingleFileWorkflowAsFileInput(t *testing.T) {
 	ts, last := captureTask()
 	defer ts.Close()
 
@@ -151,22 +151,23 @@ func TestNextflowRunTaskTreatsSingleFileWorkflowAsDirectoryInput(t *testing.T) {
 		t.Fatalf("RunTask: %v", err)
 	}
 
-	assertTaskIOCommon(t, last, ts.URL, ContainerPipelinePath)
+	wantPath := ContainerPipelinePath + "/main.nf"
+	assertTaskIOCommon(t, last, ts.URL, wantPath)
 	inputs, _ := (*last)["inputs"].([]any)
 	if len(inputs) != 1 {
 		t.Fatalf("expected 1 input, got %v", (*last)["inputs"])
 	}
 	in, _ := inputs[0].(map[string]any)
-	if in["path"] != ContainerPipelinePath {
-		t.Fatalf("input path = %v, want %q", in["path"], ContainerPipelinePath)
+	if in["path"] != wantPath {
+		t.Fatalf("input path = %v, want %q", in["path"], wantPath)
 	}
-	if in["type"] != "DIRECTORY" {
-		t.Fatalf("input type = %v, want DIRECTORY", in["type"])
+	if in["type"] != "FILE" {
+		t.Fatalf("input type = %v, want FILE", in["type"])
 	}
 
 	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
-	if env["WORKFLOW_URL"] != ContainerPipelinePath {
-		t.Fatalf("WORKFLOW_URL = %v, want %q", env["WORKFLOW_URL"], ContainerPipelinePath)
+	if env["WORKFLOW_URL"] != wantPath {
+		t.Fatalf("WORKFLOW_URL = %v, want %q", env["WORKFLOW_URL"], wantPath)
 	}
 }
 
@@ -292,7 +293,7 @@ func TestNextflowStatusMapsTESState(t *testing.T) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": "task-42", "status": "RUNNING"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "task-42", "state": "RUNNING"})
 	})
 	ts := httptest.NewServer(mux)
 	defer ts.Close()

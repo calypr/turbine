@@ -174,8 +174,12 @@ elif [[ ! -f "$WORKFLOW_URL" ]]; then
 fi
 
 # --- temp files + cleanup ---------------------------------------------------
-RUNTIME_CONFIG="$(mktemp -t turbine-tes-config.XXXXXX)"
-PARAMS_SOURCE_FILE="$(mktemp -t turbine-params-source.XXXXXX)"
+# Funnel runs this container with `--read-only`, so /tmp (mktemp's default) is
+# not writable. NXF_WORK is always a declared rw volume, so stage the runtime
+# config + params source there instead.
+mkdir -p "$NXF_WORK"
+RUNTIME_CONFIG="$(mktemp -p "$NXF_WORK" turbine-tes-config.XXXXXX)"
+PARAMS_SOURCE_FILE="$(mktemp -p "$NXF_WORK" turbine-params-source.XXXXXX)"
 export RUNTIME_CONFIG PARAMS_SOURCE_FILE
 cleanup() {
     rm -f "$RUNTIME_CONFIG" "$PARAMS_SOURCE_FILE"
@@ -357,6 +361,32 @@ open(out_path, "w").write(tpl)
 PYCFG
 
 # --- build + run ------------------------------------------------------------
+# Nextflow writes its local launch-dir cache (./.nextflow/history.lock etc.)
+# relative to CWD. The image's default WORKDIR ($NXF_HOME aside) is on the
+# container's read-only rootfs under Funnel's `--read-only` docker run, so
+# launch from NXF_WORK instead — it is always a declared rw volume.
+cd "$NXF_WORK"
+
+# The nextflow launcher script itself also creates temp files (mktemp-style
+# "/tmp/nxf-<id>") honoring $TMPDIR, which defaults to /tmp — not writable
+# under Funnel's `--read-only` docker run. Redirect it under NXF_WORK.
+export TMPDIR="${NXF_WORK%/}/tmp"
+mkdir -p "$TMPDIR"
+
+# NXF_HOME (default /.nextflow, baked in at image build time with the
+# nf-ga4gh plugin pre-installed) is also on the read-only rootfs at runtime, so
+# Nextflow can't write its secrets store / plugin cache there ("Unable to load
+# secrets provider", then a silent non-zero exit). Copy it once into NXF_WORK
+# (rw) and point NXF_HOME there so plugin resolution still finds nf-ga4gh
+# without needing network access.
+if [[ -d "${NXF_HOME:-}" ]]; then
+    WRITABLE_NXF_HOME="${NXF_WORK%/}/.nxf-home"
+    if [[ ! -d "$WRITABLE_NXF_HOME" ]]; then
+        cp -a "$NXF_HOME" "$WRITABLE_NXF_HOME"
+    fi
+    export NXF_HOME="$WRITABLE_NXF_HOME"
+fi
+
 # Global options (before the `run` subcommand). Nextflow 25.10 has no `-debug`
 # flag, so DEBUG=1 switches on verbose logging to a file instead.
 GLOBAL_OPTS=()

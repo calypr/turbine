@@ -333,7 +333,7 @@ func fakeTES(status string) *httptest.Server {
 			_, _ = w.Write([]byte(`{"id":"tes-task-1"}`))
 			return
 		}
-		_, _ = w.Write(fmt.Appendf(nil, `{"id":"tes-task-1","status":%q}`, status))
+		_, _ = w.Write(fmt.Appendf(nil, `{"id":"tes-task-1","state":%q}`, status))
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ga4gh/tes/v1/tasks", handle)
