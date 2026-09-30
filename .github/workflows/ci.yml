@@ -80,5 +80,6 @@ jobs:
       - name: Nextflow runner conformance
         run: |
           make s2
+          make funnel
           make runner-nextflow
           make runner-nextflow-local
