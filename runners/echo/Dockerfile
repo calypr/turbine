@@ -21,7 +21,7 @@ FROM ${BASE_IMAGE}
 
 # jq is optional at runtime: the entrypoint degrades to a plain-text echo when
 # it is unavailable, so the image stays usable on minimal bases.
-RUN apk add --no-cache jq \
+RUN apk add --no-cache bash jq \
     && mkdir -p /echo-out /echo-work
 
 # Output directory. Expected to be bind-mounted to a host location the caller
