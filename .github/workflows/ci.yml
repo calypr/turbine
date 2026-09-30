@@ -14,6 +14,7 @@ permissions:
 jobs:
   quality:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -41,6 +42,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -59,6 +61,7 @@ jobs:
 
   conformance:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -80,5 +83,14 @@ jobs:
       - name: Nextflow runner conformance
         run: |
           make s2
+          make funnel
           make runner-nextflow
           make runner-nextflow-local
+
+      - name: Clean up background servers
+        if: always()
+        run: |
+          make test-runner-stop || true
+          pkill -f '.s2/bin/s2-server' || true
+          pkill -f '.funnel/bin/funnel' || true
+          docker ps -aq | xargs -r docker rm -f || true
