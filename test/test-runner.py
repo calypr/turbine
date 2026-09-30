@@ -1,10 +1,20 @@
 #!/usr/bin/env python3
-"""End-to-end Turbine + Funnel + Nextflow local test harness.
+"""Turbine + Funnel + Nextflow local test harness.
 
-This is the initial implementation skeleton for the recursive S3/TES workflow
-harness described by the project plan. It is intentionally structured so the
-service lifecycle, readiness checks, and end-to-end flow are in place before the
-full output-verification logic is expanded.
+Subcommand CLI (the subcommand is required):
+
+  test    Full end-to-end harness: start S2, Funnel, and Turbine in-process,
+          upload the workflow and input, submit a WES run, poll to a terminal
+          state, and tear the services down (unless --keep is set).
+  launch  Start S2, Funnel, and Turbine detached (they survive this process
+          exiting), write a PID file per service under the workdir, print a
+          summary, and exit.
+  stop    Read the PID files written by `launch` and stop the services in
+          reverse order (Turbine -> Funnel -> S2). Idempotent: a missing PID
+          file is reported and skipped.
+
+All configuration flags are GLOBAL (they appear before the subcommand) and are
+merged with this precedence: built-in defaults < YAML file (--config) < CLI flag.
 """
 
 from __future__ import annotations
@@ -14,6 +24,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -31,6 +42,27 @@ from urllib import request
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WORKDIR = REPO_ROOT / ".test-runner"
 
+# Built-in defaults for every configurable option. The keys are the argparse
+# destination names (dashes from the CLI flags become underscores here) and also
+# the accepted keys in a YAML config file.
+DEFAULTS: Dict[str, Any] = {
+    "turbine": "./turbine",
+    "turbine_port": 9080,
+    "funnel_port": 8000,
+    "s2_port": 9000,
+    "s2_user": "s2user",
+    "s2_pass": "s2pass",
+    "s3_region": "us-east-1",
+    "bucket": "funnel",
+    "output_prefix": "runs",
+    "runner_image": "quay.io/calypr/turbine-nextflow:local",
+    "workflow_file": "runners/nextflow/test/main.nf",
+    "runner_s3_endpoint": "auto",
+    "timeout": 300,
+    "keep": False,
+    "workdir": str(DEFAULT_WORKDIR),
+}
+
 
 @dataclass
 class Service:
@@ -43,6 +75,7 @@ class Service:
     ready_path: Optional[str] = None
     ready_url: Optional[str] = None
     process: Optional[subprocess.Popen[str]] = None
+    pid_file: Optional[Path] = None
 
     def start(self) -> None:
         self.log.parent.mkdir(parents=True, exist_ok=True)
@@ -98,25 +131,56 @@ class Service:
             time.sleep(0.5)
         return False
 
+    def start_detached(self) -> int:
+        """Launch the service in its own session so it outlives this process.
 
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run the Turbine/Funnel/Nextflow S3 integration harness.")
-    parser.add_argument("--turbine", default="./turbine", help="Path to the Turbine binary (repo-relative or absolute).")
-    parser.add_argument("--turbine-port", type=int, default=9080)
-    parser.add_argument("--funnel-port", type=int, default=8000)
-    parser.add_argument("--s2-port", type=int, default=9000)
-    parser.add_argument("--s2-user", default="s2user")
-    parser.add_argument("--s2-pass", default="s2pass")
-    parser.add_argument("--s3-region", default="us-east-1")
-    parser.add_argument("--bucket", default="funnel")
-    parser.add_argument("--output-prefix", default="runs")
-    parser.add_argument("--runner-image", default="quay.io/calypr/turbine-nextflow:local")
-    parser.add_argument("--workflow-file", default="runners/nextflow/test/main.nf")
-    parser.add_argument("--runner-s3-endpoint", default="auto")
-    parser.add_argument("--timeout", type=int, default=300)
-    parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--workdir", default=str(DEFAULT_WORKDIR))
-    return parser.parse_args()
+        The child is spawned with ``start_new_session=True`` (a fresh
+        process group + session), so the harness can exit immediately and the
+        service keeps running. Its PID is written to ``self.pid_file`` for
+        later use by ``cmd_stop``.
+        """
+        self.log.parent.mkdir(parents=True, exist_ok=True)
+        with self.log.open("wb") as handle:
+            self.process = subprocess.Popen(
+                self.argv,
+                cwd=self.cwd,
+                env=self.env,
+                stdout=handle,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        pid = self.process.pid
+        if self.pid_file is not None:
+            self.pid_file.parent.mkdir(parents=True, exist_ok=True)
+            self.pid_file.write_text(f"{pid}\n", encoding="utf-8")
+        return pid
+
+
+def load_yaml_config(path: Path) -> Dict[str, Any]:
+    """Load a YAML config file into a flat mapping keyed by option name.
+
+    Two layouts are accepted: a top-level mapping of option names to values, or
+    a mapping with a single ``options:``/``config:`` key wrapping the same thing.
+    Only known option names are returned; unknown keys are ignored so the file
+    can carry extra metadata without tripping the harness.
+    """
+    try:
+        import yaml  # type: ignore
+    except ImportError as exc:  # pragma: no cover - environment guard
+        raise RuntimeError("PyYAML is required to use --config. Install it with: pip install pyyaml") from exc
+
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"config file {path} must contain a mapping at the top level")
+
+    for wrapper in ("options", "config"):
+        if wrapper in data and isinstance(data[wrapper], dict):
+            data = data[wrapper]
+            break
+
+    return {key: value for key, value in data.items() if key in DEFAULTS}
 
 
 def ensure_repo_relative(path_value: str) -> Path:
@@ -124,6 +188,62 @@ def ensure_repo_relative(path_value: str) -> Path:
     if candidate.is_absolute():
         return candidate
     return (REPO_ROOT / candidate).resolve()
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="test-runner.py",
+        description="Run the Turbine/Funnel/Nextflow S3 integration harness.",
+    )
+    parser.add_argument("--config", help="Path to a YAML config file supplying any of the options below. CLI flags override the file.")
+    parser.add_argument("--turbine", help="Path to the Turbine binary (repo-relative or absolute).")
+    parser.add_argument("--turbine-port", type=int, dest="turbine_port")
+    parser.add_argument("--funnel-port", type=int, dest="funnel_port")
+    parser.add_argument("--s2-port", type=int, dest="s2_port")
+    parser.add_argument("--s2-user", dest="s2_user")
+    parser.add_argument("--s2-pass", dest="s2_pass")
+    parser.add_argument("--s3-region", dest="s3_region")
+    parser.add_argument("--bucket")
+    parser.add_argument("--output-prefix", dest="output_prefix")
+    parser.add_argument("--runner-image", dest="runner_image")
+    parser.add_argument("--workflow-file", dest="workflow_file")
+    parser.add_argument("--runner-s3-endpoint", dest="runner_s3_endpoint")
+    parser.add_argument("--timeout", type=int)
+    parser.add_argument("--workdir")
+
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
+    p_test = sub.add_parser("test", help="Run the full end-to-end test (start services, submit a run, poll, teardown).")
+    p_test.add_argument("--keep", action="store_true", default=None, help="Leave the services running after the test completes.")
+    sub.add_parser("launch", help="Start S2, Funnel, and Turbine detached and exit.")
+    sub.add_parser("stop", help="Stop services previously started by 'launch' (reads PID files from the workdir).")
+
+    args = parser.parse_args()
+    args.keep = getattr(args, "keep", None)
+
+    # Preserve non-DEFAULTS fields carried by the parsed namespace (the
+    # subcommand and the config path) so the rebuilt namespace below keeps them.
+    command = getattr(args, "command", None)
+    config = getattr(args, "config", None)
+
+    # Merge with this precedence: built-in defaults < YAML file < CLI flag.
+    file_values = load_yaml_config(ensure_repo_relative(config)) if config else {}
+    values: Dict[str, Any] = {}
+    for key in DEFAULTS:
+        source = getattr(args, key, None)
+        if source is None:
+            source = file_values.get(key, DEFAULTS[key])
+        values[key] = source
+
+    # --keep is a flag, so a missing flag must not wipe a `keep` from the file.
+    keep = getattr(args, "keep", None)
+    if keep is None:
+        keep = file_values.get("keep", DEFAULTS["keep"])
+    values["keep"] = bool(keep)
+
+    values["command"] = command
+    values["config"] = config
+
+    return argparse.Namespace(**values)
 
 
 def detect_docker_gateway() -> str:
@@ -142,7 +262,7 @@ def detect_docker_gateway() -> str:
     return "host.docker.internal"
 
 
-def preflight(args: argparse.Namespace) -> None:
+def preflight_core(args: argparse.Namespace) -> None:
     s2_bin = REPO_ROOT / ".s2" / "bin" / "s2-server"
     funnel_bin = REPO_ROOT / ".funnel" / "bin" / "funnel"
     turbine_bin = ensure_repo_relative(args.turbine)
@@ -154,6 +274,10 @@ def preflight(args: argparse.Namespace) -> None:
     if not turbine_bin.exists():
         raise FileNotFoundError("Turbine binary is missing. Run: make build")
 
+
+def preflight(args: argparse.Namespace) -> None:
+    """Full preflight: binaries + the runner docker image."""
+    preflight_core(args)
     try:
         subprocess.run(["docker", "image", "inspect", args.runner_image], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except subprocess.CalledProcessError:
@@ -329,17 +453,12 @@ def read_log_dir(args: argparse.Namespace, run_id: str) -> str:
     return str(outs.get("dir", ""))
 
 
-def main() -> int:
-    args = parse_args()
-    workdir = Path(args.workdir).resolve()
-    workdir.mkdir(parents=True, exist_ok=True)
+def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
+    """Build (but do not start) the S2, Funnel, and Turbine services.
 
-    try:
-        preflight(args)
-    except Exception as exc:
-        print(f"preflight failed: {exc}", file=sys.stderr)
-        return 2
-
+    Writes ``funnel.config.yaml`` and ``turbine.config.yaml`` into the workdir.
+    Shared by ``cmd_test`` and ``cmd_launch`` so the two cannot drift apart.
+    """
     s2_service = Service(
         name="s2",
         argv=[str(REPO_ROOT / ".s2" / "bin" / "s2-server"), "-listen", f":{args.s2_port}"],
@@ -353,6 +472,7 @@ def main() -> int:
         log=workdir / "s2.log",
         port=args.s2_port,
     )
+
     funnel_cfg = workdir / "funnel.config.yaml"
     write_funnel_config(funnel_cfg, workdir, args.funnel_port, args.s2_port, use_s3=True)
     funnel_service = Service(
@@ -376,8 +496,20 @@ def main() -> int:
         port=args.turbine_port,
         ready_url=f"http://127.0.0.1:{args.turbine_port}/ga4gh/wes/v1/service-info",
     )
+    return [s2_service, funnel_service, turbine_service]
 
-    services = [s2_service, funnel_service, turbine_service]
+
+def cmd_test(args: argparse.Namespace) -> int:
+    workdir = Path(args.workdir).resolve()
+    workdir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        preflight(args)
+    except Exception as exc:
+        print(f"preflight failed: {exc}", file=sys.stderr)
+        return 2
+
+    services = build_services(args, workdir)
     try:
         for service in services:
             service.start()
@@ -403,6 +535,119 @@ def main() -> int:
         if not args.keep:
             for service in reversed(services):
                 service.stop()
+
+
+def _read_pid(pid_file: Path) -> Optional[int]:
+    try:
+        return int(pid_file.read_text(encoding="utf-8").strip())
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def cmd_launch(args: argparse.Namespace) -> int:
+    workdir = Path(args.workdir).resolve()
+    workdir.mkdir(parents=True, exist_ok=True)
+
+    try:
+        preflight(args)
+    except Exception as exc:
+        print(f"preflight failed: {exc}", file=sys.stderr)
+        return 2
+
+    services = build_services(args, workdir)
+    for svc in services:
+        svc.pid_file = workdir / f"{svc.name}.pid"
+
+    started: List[Service] = []
+    try:
+        for svc in services:
+            existing = _read_pid(svc.pid_file)  # type: ignore[arg-type]
+            if existing is not None and _pid_alive(existing):
+                print(f"{svc.name}: already running (pid {existing}); skipping")
+                continue
+            svc.start_detached()
+            if not svc.wait_ready(timeout_sec=60):
+                raise RuntimeError(f"{svc.name} did not become ready")
+            started.append(svc)
+    except Exception as exc:
+        print(f"launch failed: {exc}", file=sys.stderr)
+        for svc in reversed(started):
+            svc.stop()
+            try:
+                svc.pid_file.unlink()  # type: ignore[union-attr]
+            except FileNotFoundError:
+                pass
+        return 1
+
+    print("launched (detached):")
+    for svc in services:
+        pid = _read_pid(svc.pid_file)  # type: ignore[arg-type]
+        print(f"  {svc.name:8s}  127.0.0.1:{svc.port:<6d}  log: {svc.log}  pid: {pid}")
+    print(f"PID dir : {workdir}")
+    print("Stop with: python3 test/test-runner.py --workdir "
+          f"{workdir} stop")
+    return 0
+
+
+def _stop_one(name: str, workdir: Path) -> None:
+    pid_file = workdir / f"{name}.pid"
+    pid = _read_pid(pid_file)
+    if pid is None:
+        print(f"{name}: not running (no PID file)")
+        return
+    if not _pid_alive(pid):
+        print(f"{name}: not running (stale PID file for pid {pid})")
+        try:
+            pid_file.unlink()
+        except FileNotFoundError:
+            pass
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    deadline = time.time() + 10
+    while time.time() < deadline and _pid_alive(pid):
+        time.sleep(0.2)
+    if _pid_alive(pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        pid_file.unlink()
+    except FileNotFoundError:
+        pass
+    print(f"{name}: stopped (pid {pid})")
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    workdir = Path(args.workdir).resolve()
+    for name in ("turbine", "funnel", "s2"):  # reverse of launch order
+        _stop_one(name, workdir)
+    return 0
+
+
+COMMANDS = {
+    "test": cmd_test,
+    "launch": cmd_launch,
+    "stop": cmd_stop,
+}
+
+
+def main() -> int:
+    args = parse_args()
+    return COMMANDS[args.command](args)
 
 
 if __name__ == "__main__":

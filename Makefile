@@ -110,7 +110,15 @@ test:
 
 .PHONY: test-runner
 test-runner:
-	@python3 test/test-runner.py $(ARGS)
+	@python3 test/test-runner.py test $(ARGS)
+
+.PHONY: test-runner-launch
+test-runner-launch:
+	@python3 test/test-runner.py launch $(ARGS)
+
+.PHONY: test-runner-stop
+test-runner-stop:
+	@python3 test/test-runner.py stop $(ARGS)
 
 .PHONY: test-unit
 test-unit:
