@@ -34,7 +34,10 @@
 #   TES_AUTH_TOKEN        bearer token (when TES_AUTH_MODE=bearer)
 #   TES_BASIC_USER        basic username (when TES_AUTH_MODE=basic)
 #   TES_BASIC_PASS        basic password (when TES_AUTH_MODE=basic)
-#   NXF_WORK              shared work dir, default /tmp/turbine-work
+#   NXF_WORK              Nextflow -work-dir; local path or s3:// URL, default /tmp/turbine-work
+#   NXF_LOCAL_SCRATCH     local rw scratch dir for Nextflow's own launch state
+#                         (cwd, $TMPDIR, plugin/secrets cache, staged config);
+#                         default /tmp/turbine-scratch
 #   NXF_OUT               pipeline output dir, default /tmp/turbine-outputs
 #   NXF_S3_ENDPOINT       S3-compatible endpoint (for Nextflow's S3 provider)
 #   NXF_S3_ACCESS_KEY     S3 access key id (for Nextflow's S3 provider)
@@ -65,6 +68,7 @@ TES_AUTH_TOKEN="${TES_AUTH_TOKEN:-}"
 TES_BASIC_USER="${TES_BASIC_USER:-}"
 TES_BASIC_PASS="${TES_BASIC_PASS:-}"
 NXF_WORK="${NXF_WORK:-/tmp/turbine-work}"
+NXF_LOCAL_SCRATCH="${NXF_LOCAL_SCRATCH:-/tmp/turbine-scratch}"
 NXF_OUT="${NXF_OUT:-/tmp/turbine-outputs}"
 NXF_S3_ENDPOINT="${NXF_S3_ENDPOINT:-}"
 NXF_S3_ACCESS_KEY="${NXF_S3_ACCESS_KEY:-}"
@@ -96,7 +100,7 @@ fi
 # then validate the staged local path (either a directory with main.nf or a file
 # itself). A local path is used as-is.
 if [[ "$WORKFLOW_URL" =~ ^s3:// ]]; then
-    STAGED_WORKFLOW_ROOT="${NXF_WORK%/}/.turbine-staged.$$"
+    STAGED_WORKFLOW_ROOT="${NXF_LOCAL_SCRATCH%/}/.turbine-staged.$$"
     mkdir -p "$STAGED_WORKFLOW_ROOT"
     WORKFLOW_URL="$(python3 - "$WORKFLOW_URL" "$STAGED_WORKFLOW_ROOT" <<'PY'
 import os, sys
@@ -175,11 +179,11 @@ fi
 
 # --- temp files + cleanup ---------------------------------------------------
 # Funnel runs this container with `--read-only`, so /tmp (mktemp's default) is
-# not writable. NXF_WORK is always a declared rw volume, so stage the runtime
-# config + params source there instead.
-mkdir -p "$NXF_WORK"
-RUNTIME_CONFIG="$(mktemp -p "$NXF_WORK" turbine-tes-config.XXXXXX)"
-PARAMS_SOURCE_FILE="$(mktemp -p "$NXF_WORK" turbine-params-source.XXXXXX)"
+# not writable. NXF_LOCAL_SCRATCH is always a declared rw volume (NXF_WORK may
+# now be a remote s3:// URL), so stage the runtime config + params source there.
+mkdir -p "$NXF_LOCAL_SCRATCH"
+RUNTIME_CONFIG="$(mktemp -p "$NXF_LOCAL_SCRATCH" turbine-tes-config.XXXXXX)"
+PARAMS_SOURCE_FILE="$(mktemp -p "$NXF_LOCAL_SCRATCH" turbine-params-source.XXXXXX)"
 export RUNTIME_CONFIG PARAMS_SOURCE_FILE
 cleanup() {
     rm -f "$RUNTIME_CONFIG" "$PARAMS_SOURCE_FILE"
@@ -207,7 +211,7 @@ fi
 # runner container never talks to S3 directly for workflow execution; Nextflow
 # only sees absolute local file paths once the param block is generated.
 if [[ -s "$PARAMS_SOURCE_FILE" ]]; then
-    python3 - "$PARAMS_SOURCE_FILE" "$NXF_WORK" <<'PY'
+    python3 - "$PARAMS_SOURCE_FILE" "$NXF_LOCAL_SCRATCH" <<'PY'
 import json, os, sys
 from pathlib import Path
 import boto3
@@ -331,6 +335,31 @@ if "    __TES_AUTH__\n" in tpl:
 elif "    __TES_AUTH__" in tpl:
     tpl = tpl.replace("    __TES_AUTH__", "")
 
+# nf-amazon needs its own client config to reach a non-AWS S3-compatible
+# endpoint (e.g. S2 in local testing) — required whenever NXF_WORK is an s3://
+# URL, and otherwise harmless/unused.
+s3_endpoint = os.environ.get("NXF_S3_ENDPOINT", "")
+aws_block = ""
+if s3_endpoint:
+    s3_access_key = os.environ.get("NXF_S3_ACCESS_KEY", "")
+    s3_secret_key = os.environ.get("NXF_S3_SECRET_KEY", "")
+    s3_region = os.environ.get("NXF_S3_REGION", "us-east-1")
+    aws_block = (
+        "aws {\n"
+        "    region = '%s'\n"
+        "    accessKey = '%s'\n"
+        "    secretKey = '%s'\n"
+        "    client {\n"
+        "        endpoint = '%s'\n"
+        "        s3PathStyleAccess = true\n"
+        "    }\n"
+        "}\n\n"
+    ) % (s3_region, s3_access_key, s3_secret_key, s3_endpoint)
+if "__AWS_CONFIG__\n" in tpl:
+    tpl = tpl.replace("__AWS_CONFIG__\n", aws_block)
+elif "__AWS_CONFIG__" in tpl:
+    tpl = tpl.replace("__AWS_CONFIG__", aws_block)
+
 params_src = open(os.environ["PARAMS_SOURCE_FILE"]).read().strip()
 params = {}
 if params_src:
@@ -364,23 +393,25 @@ PYCFG
 # Nextflow writes its local launch-dir cache (./.nextflow/history.lock etc.)
 # relative to CWD. The image's default WORKDIR ($NXF_HOME aside) is on the
 # container's read-only rootfs under Funnel's `--read-only` docker run, so
-# launch from NXF_WORK instead — it is always a declared rw volume.
-cd "$NXF_WORK"
+# launch from NXF_LOCAL_SCRATCH instead — it is always a declared rw volume
+# (unlike NXF_WORK, which may now be a remote s3:// URL).
+mkdir -p "$NXF_LOCAL_SCRATCH"
+cd "$NXF_LOCAL_SCRATCH"
 
 # The nextflow launcher script itself also creates temp files (mktemp-style
 # "/tmp/nxf-<id>") honoring $TMPDIR, which defaults to /tmp — not writable
-# under Funnel's `--read-only` docker run. Redirect it under NXF_WORK.
-export TMPDIR="${NXF_WORK%/}/tmp"
+# under Funnel's `--read-only` docker run. Redirect it under NXF_LOCAL_SCRATCH.
+export TMPDIR="${NXF_LOCAL_SCRATCH%/}/tmp"
 mkdir -p "$TMPDIR"
 
 # NXF_HOME (default /.nextflow, baked in at image build time with the
 # nf-ga4gh plugin pre-installed) is also on the read-only rootfs at runtime, so
 # Nextflow can't write its secrets store / plugin cache there ("Unable to load
-# secrets provider", then a silent non-zero exit). Copy it once into NXF_WORK
-# (rw) and point NXF_HOME there so plugin resolution still finds nf-ga4gh
-# without needing network access.
+# secrets provider", then a silent non-zero exit). Copy it once into
+# NXF_LOCAL_SCRATCH (rw) and point NXF_HOME there so plugin resolution still
+# finds nf-ga4gh without needing network access.
 if [[ -d "${NXF_HOME:-}" ]]; then
-    WRITABLE_NXF_HOME="${NXF_WORK%/}/.nxf-home"
+    WRITABLE_NXF_HOME="${NXF_LOCAL_SCRATCH%/}/.nxf-home"
     if [[ ! -d "$WRITABLE_NXF_HOME" ]]; then
         cp -a "$NXF_HOME" "$WRITABLE_NXF_HOME"
     fi

@@ -24,11 +24,18 @@ import (
 //
 //   - /turbine/pipeline  DIRECTORY input  (Funnel materializes the s3:// workflow dir here, ro)
 //   - /turbine/outputs   DIRECTORY output (publishDir writes here; Funnel uploads to S3, rw)
-//   - /turbine/work      Nextflow work dir (rw temp volume, declared in Task.Volumes)
+//   - /turbine/scratch   Nextflow's own launch state — cwd, $TMPDIR, plugin/
+//     secrets cache, staged config (rw temp volume, declared in Task.Volumes)
+//   - /turbine/work      Nextflow -work-dir; local fallback only (rw temp
+//     volume) when no S3 output destination is configured — the nested-task
+//     path mismatch documented in nest-execution-plan.md applies to this
+//     fallback. When S3 output IS configured, NXF_WORK is instead an s3://
+//     URL (see S3Config.RunWorkDir) and this path/volume is unused.
 //
 // Funnel's docker driver runs the container with --read-only, so only declared
-// volumes (inputs/outputs above) plus /tmp are writable. /turbine/work is neither
-// a declared input nor output, so it is added to Task.Volumes to get a rw mount.
+// volumes (inputs/outputs above) plus /tmp are writable. /turbine/scratch and
+// (when used) /turbine/work are neither a declared input nor output, so they
+// are added to Task.Volumes to get a rw mount.
 const (
 	// ContainerPipelinePath is where Funnel materializes the s3:// workflow for
 	// the manager to `nextflow run` from (a DIRECTORY input).
@@ -36,7 +43,10 @@ const (
 	// ContainerOutPath is where Nextflow's publishDir/--outdir lands the
 	// workflow's emitted artifacts (a DIRECTORY output Funnel uploads to S3).
 	ContainerOutPath = "/turbine/outputs"
-	// ContainerWorkPath is Nextflow's -work-dir; declared rw via Task.Volumes.
+	// ContainerScratchPath is Nextflow's own local launch-state dir (NXF_LOCAL_SCRATCH).
+	ContainerScratchPath = "/turbine/scratch"
+	// ContainerWorkPath is Nextflow's -work-dir when no S3 output destination
+	// is configured (local fallback; see the const block comment above).
 	ContainerWorkPath = "/turbine/work"
 )
 
@@ -153,10 +163,21 @@ func (r *NextflowRunner) buildTask(task wes.RunRequest) tesclient.Task {
 		}
 	}
 	env := map[string]string{
-		"TES_ENDPOINT": r.TesEndpoint,
-		"WORKFLOW_URL": workflowPath,
-		"NXF_WORK":     ContainerWorkPath,
-		"NXF_OUT":      ContainerOutPath,
+		"TES_ENDPOINT":      r.TesEndpoint,
+		"WORKFLOW_URL":      workflowPath,
+		"NXF_LOCAL_SCRATCH": ContainerScratchPath,
+		"NXF_OUT":           ContainerOutPath,
+	}
+	// Nextflow's own -work-dir. An s3:// work dir is required for any workflow
+	// whose nf-ga4gh-dispatched nested TES tasks must be resolvable by Funnel
+	// across hosts (see nest-execution-plan.md); it is only available when an
+	// S3 output destination is configured. Otherwise fall back to a local
+	// volume, which works only for single-process workflows (no nested tasks).
+	workDir := r.S3.RunWorkDir(runIDFromTask(task))
+	if workDir != "" {
+		env["NXF_WORK"] = workDir
+	} else {
+		env["NXF_WORK"] = ContainerWorkPath
 	}
 	if r.S3.AccessKey != "" && r.S3.Endpoint != "" {
 		region := r.S3.Region
@@ -199,11 +220,15 @@ func (r *NextflowRunner) buildTask(task wes.RunRequest) tesclient.Task {
 		})
 	}
 
-	// /turbine/work is neither a declared input nor output, so under Funnel's
-	// --read-only container it would be read-only unless we explicitly add it as
-	// a (writable) volume. The TES spec models volumes as an array of container
-	// mount path strings; the server initializes each as an empty rw dir.
-	volumes := []string{ContainerWorkPath}
+	// /turbine/scratch (and, when NXF_WORK falls back to local, /turbine/work)
+	// are neither a declared input nor output, so under Funnel's --read-only
+	// container they would be read-only unless explicitly added as (writable)
+	// volumes. The TES spec models volumes as an array of container mount path
+	// strings; the server initializes each as an empty rw dir.
+	volumes := []string{ContainerScratchPath}
+	if workDir == "" {
+		volumes = append(volumes, ContainerWorkPath)
+	}
 
 	ignoreErr := false
 	return tesclient.Task{

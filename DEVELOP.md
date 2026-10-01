@@ -244,11 +244,17 @@ a mock. Two background services back it:
   server) — lets runners exercise `s3://` inputs/outputs locally with no AWS account.
    Managed by `python3 test/test-runner.py s2` and the `make s2-*` targets.
 
-> **Gotcha — S2 is pinned to a fork.** It builds from the `kellrott/s2` fork at
-> commit `5be530006e81201bb6bbebe5fccf5aa5ddb65ddf` (upstream PR
-> `mojatter/s2#204`) because upstream's SigV4 `Authorization` header parsing breaks
-> **minio-go** (Funnel's S3 client) on `PUT` writes. **Do not "fix" this to the stock
-> image** — that reintroduces the bug.
+> **Gotcha — S2 needs a local patch.** It tracks `mojatter/s2` mainline (the
+> SigV4 `Authorization` header-parsing bug that used to require a fork is fixed
+> upstream as of `mojatter/s2#204`), but mainline still rejects S3 "directory
+> marker" keys (an object whose key ends in `/`, e.g. the zero-byte "folder"
+> object Nextflow's `nf-amazon` S3 provider PUTs for an `s3://` work dir) with
+> `400 invalid name` — a deliberate upstream design choice, not a bug they've
+> fixed. `test/test-runner.py`'s `s2 ensure` applies
+> [`test/s2-dirmarker-fix.patch`](test/s2-dirmarker-fix.patch) automatically
+> after checkout to restore that compatibility locally. **Do not remove this
+> patch step** — without it, any S3-backed Nextflow work dir fails at session
+> init.
 
 The local end-to-end harness is [`test/test-runner.py`](test/test-runner.py).
 It starts S2, Funnel, and Turbine, uploads the Nextflow workflow and deterministic

@@ -2,7 +2,8 @@
 //
 // This template is the single source of truth for the TES executor wiring.
 // The runner entrypoint substitutes the {{...}} placeholders (and splices the
-// optional __TES_AUTH__ lines) to produce the config passed to `nextflow run`.
+// optional __TES_AUTH__ lines and __AWS_CONFIG__ block) to produce the config
+// passed to `nextflow run`.
 //
 // The `nf-ga4gh` plugin is declared here so that pipelines do NOT need to
 // configure the TES executor themselves. Nextflow merges multiple `plugins {}`
@@ -12,6 +13,10 @@ plugins {
     id '__NF_GA4GH_ID__'
 }
 
+// Spliced in by the entrypoint when NXF_S3_ENDPOINT is set — needed for
+// nf-amazon to resolve an s3:// -work-dir (and any other s3:// references)
+// against a non-AWS S3-compatible endpoint. Left empty otherwise.
+__AWS_CONFIG__
 process {
     executor = 'tes'
     // Default container for pipeline processes. Pipelines may override this

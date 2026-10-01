@@ -433,8 +433,9 @@ runner-echo-clean:
 #
 # Local S3 (S2) backend — Funnel is connected to a local S3-compatible server
 # (S2) by default so runners' `s3://` inputs/outputs work in local testing. Set
-# S3_ENABLED=0 to run a pure local-storage Funnel. S2 is built from source at
-# the kellrott/s2 fork (upstream PR mojatter/s2#204 fixes minio-go SigV4 writes).
+# S3_ENABLED=0 to run a pure local-storage Funnel. S2 is built from mojatter/s2
+# mainline plus a local patch (test/s2-dirmarker-fix.patch, applied
+# automatically) for directory-marker key support — see repo memory.
 #   make s2                 # ensure an s2-server binary is available
 #   make s2-ensure          # build s2-server from source (or use S2_BUILD)
 #   make s2-run             # start s2-server in the foreground
@@ -462,10 +463,11 @@ S2_USER ?= s2user
 S2_PASSWORD ?= s2pass
 S2_BUCKET ?= funnel
 S2_ROOT ?= $(S2_WORKDIR)/data
-S2_REPO ?= https://github.com/kellrott/s2
-# Pinned to the kellrott/s2 fork head that contains the minio-go SigV4 fix
-# (upstream PR mojatter/s2#204). Override S2_REPO / S2_COMMIT to build other.
-S2_COMMIT ?= 5be530006e81201bb6bbebe5fccf5aa5ddb65ddf
+S2_REPO ?= https://github.com/mojatter/s2
+# Pinned to a mojatter/s2 mainline commit; test/s2-dirmarker-fix.patch is
+# applied on top automatically for directory-marker (trailing-slash S3 key)
+# support. Override S2_REPO / S2_COMMIT to build a different ref.
+S2_COMMIT ?= 1bc16db1bea752a0876659731a8f3cd65ddd1f02
 S2_SRC ?= $(S2_WORKDIR)/src
 S2_BUILD ?=
 S3_ENDPOINT_HOST ?= 127.0.0.1
@@ -516,8 +518,8 @@ funnel-clean:
 # =============================================================================
 # S2 — local S3-compatible server (standalone lifecycle)
 #
-# Managed by test/test-runner.py s2. Build from source at a pinned commit (the
-# kellrott/s2 fork carrying the minio-go SigV4 fix) or use S2_BUILD.
+# Managed by test/test-runner.py s2. Build from source at a pinned commit
+# (mojatter/s2 mainline plus a local directory-marker patch) or use S2_BUILD.
 # =============================================================================
 .PHONY: s2
 s2: s2-ensure

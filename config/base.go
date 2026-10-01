@@ -45,6 +45,23 @@ func (c S3Config) RunOutputDir(runID string) string {
 	return dir + "/runs/" + runID + "/"
 }
 
+// RunWorkDir returns the s3:// directory Nextflow's own -work-dir uses for a
+// run: "s3://<OutputBucket>/<OutputPrefix>/work/<runID>/" (the prefix segment
+// is omitted when empty). It returns "" when the output destination is
+// unconfigured (no bucket) or runID is empty, same as RunOutputDir. Kept under
+// a "work/" prefix distinct from RunOutputDir's "runs/" so Nextflow's
+// per-task scratch files never land under the published output tree.
+func (c S3Config) RunWorkDir(runID string) string {
+	if c.OutputBucket == "" || runID == "" {
+		return ""
+	}
+	dir := "s3://" + c.OutputBucket
+	if c.OutputPrefix != "" {
+		dir += "/" + c.OutputPrefix
+	}
+	return dir + "/work/" + runID + "/"
+}
+
 type EngineConfig struct {
 	Version   string           `json:"version"`
 	Nextflow  *NextflowConfig  `json:"nextflow"`

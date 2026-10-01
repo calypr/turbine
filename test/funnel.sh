@@ -46,8 +46,8 @@
 #   S2_PASSWORD        S2 secret key (default "s2pass").
 #   S2_BUCKET          S2 bucket (default "funnel").
 #   S2_WORKDIR         S2 install dir (default <repo>/.s2).
-#   S2_REPO / S2_COMMIT  S2 source to build (default: kellrott/s2 pinned to the
-#                        minio-go SigV4 fix, upstream PR mojatter/s2#204).
+#   S2_REPO / S2_COMMIT  S2 source to build (default: mojatter/s2 mainline,
+#                        plus a local patch — see test/s2-dirmarker-fix.patch).
 # =============================================================================
 set -euo pipefail
 
@@ -77,8 +77,8 @@ S2_USER="${S2_USER:-s2user}"
 S2_PASSWORD="${S2_PASSWORD:-s2pass}"
 S2_BUCKET="${S2_BUCKET:-funnel}"
 S2_WORKDIR="${S2_WORKDIR:-${REPO_ROOT}/.s2}"
-S2_REPO="${S2_REPO:-https://github.com/kellrott/s2}"
-S2_COMMIT="${S2_COMMIT:-5be530006e81201bb6bbebe5fccf5aa5ddb65ddf}"
+S2_REPO="${S2_REPO:-https://github.com/mojatter/s2}"
+S2_COMMIT="${S2_COMMIT:-1bc16db1bea752a0876659731a8f3cd65ddd1f02}"
 S2_BIN="${S2_BIN:-${S2_WORKDIR}/bin/s2-server}"
 S2_ROOT="${S2_ROOT:-${S2_WORKDIR}/data}"
 S2_BUILD="${S2_BUILD:-}"

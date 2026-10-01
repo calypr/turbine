@@ -61,12 +61,22 @@ DEFAULTS: Dict[str, Any] = {
     "runner_image": "quay.io/calypr/turbine-nextflow:local",
     "workflow_file": "runners/nextflow/test/main.nf",
     "runner_s3_endpoint": "auto",
+    # Separate from runner_s3_endpoint: that one is baked into turbine's config
+    # for the RUNNER CONTAINER to reach Funnel/S3 (needs a docker-gateway-style
+    # address); this one is used by THIS PROCESS's own boto3 calls (needs a
+    # host-reachable address). On Docker Desktop for macOS neither "auto"
+    # value is reachable from both sides, so they can't be the same knob.
+    "host_s3_endpoint": "auto",
     "timeout": 300,
     "keep": False,
     "workdir": str(DEFAULT_WORKDIR),
     "s2_workdir": os.environ.get("S2_WORKDIR", str(REPO_ROOT / ".s2")),
+    # mojatter/s2#204 (SigV4 header parsing) is merged upstream, so this tracks
+    # mainline rather than the old kellrott/s2 fork. A local patch (see
+    # S2_DIRMARKER_PATCH below) is still applied on top for directory-marker
+    # key support (see repo memory for why).
     "s2_repo": os.environ.get("S2_REPO", "https://github.com/mojatter/s2"),
-    "s2_commit": os.environ.get("S2_COMMIT", "v0.20.3"),
+    "s2_commit": os.environ.get("S2_COMMIT", "1bc16db1bea752a0876659731a8f3cd65ddd1f02"),
     "s2_src": os.environ.get("S2_SRC", ""),
     "s2_build": os.environ.get("S2_BUILD", ""),
     "s2_console": os.environ.get("S2_CONSOLE", "0") == "1",
@@ -217,6 +227,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--runner-image", dest="runner_image")
     parser.add_argument("--workflow-file", dest="workflow_file")
     parser.add_argument("--runner-s3-endpoint", dest="runner_s3_endpoint")
+    parser.add_argument("--host-s3-endpoint", dest="host_s3_endpoint")
     parser.add_argument("--timeout", type=int)
     parser.add_argument("--workdir")
     parser.add_argument("--s2-workdir", dest="s2_workdir")
@@ -314,6 +325,13 @@ def s2_port_open(port: int) -> bool:
         return False
 
 
+# Local patch for a directory-marker (trailing-slash S3 key) compatibility gap
+# mojatter/s2 doesn't support by design (see repo memory "RESOLVED 2026-10-01"
+# in turbine.md for the full investigation). Needed for Nextflow's nf-amazon
+# S3 filesystem provider, which PUTs a zero-byte "folder" key for its workDir.
+S2_DIRMARKER_PATCH = REPO_ROOT / "test" / "s2-dirmarker-fix.patch"
+
+
 def s2_ensure_binary(args: argparse.Namespace) -> Path:
     paths = s2_paths(args)
     binary = paths["binary"]
@@ -331,7 +349,9 @@ def s2_ensure_binary(args: argparse.Namespace) -> Path:
         source.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["git", "clone", "--quiet", "--no-checkout", args.s2_repo, str(source)], check=True)
     subprocess.run(["git", "-C", str(source), "fetch", "--quiet", "--depth", "1", "origin", args.s2_commit], check=True)
-    subprocess.run(["git", "-C", str(source), "checkout", "--quiet", "FETCH_HEAD"], check=True)
+    subprocess.run(["git", "-C", str(source), "checkout", "--quiet", "--force", "FETCH_HEAD"], check=True)
+    if S2_DIRMARKER_PATCH.is_file():
+        subprocess.run(["git", "-C", str(source), "apply", str(S2_DIRMARKER_PATCH)], check=True)
     binary.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["go", "build", "-o", str(binary), "./cmd/s2-server"], cwd=source, check=True)
     return binary
@@ -539,9 +559,9 @@ def upload_file(local_path: Path, key: str, args: argparse.Namespace) -> str:
         raise RuntimeError("boto3 is required for the S3 upload harness") from exc
 
     bucket = args.bucket
-    endpoint = args.runner_s3_endpoint
+    endpoint = args.host_s3_endpoint
     if endpoint == "auto":
-        endpoint = "http://%s:%d" % (detect_docker_gateway(), args.s2_port)
+        endpoint = "http://127.0.0.1:%d" % args.s2_port
     client = boto3.client(
         "s3",
         endpoint_url=endpoint,
@@ -639,9 +659,9 @@ def verify_outputs(args: argparse.Namespace, output_dir: str, expected: Dict[str
     except ImportError as exc:  # pragma: no cover - environment guard
         raise RuntimeError("boto3 is required to verify S3 outputs") from exc
 
-    endpoint = args.runner_s3_endpoint
+    endpoint = args.host_s3_endpoint
     if endpoint == "auto":
-        endpoint = "http://%s:%d" % (detect_docker_gateway(), args.s2_port)
+        endpoint = "http://127.0.0.1:%d" % args.s2_port
     client = boto3.client(
         "s3",
         endpoint_url=endpoint,

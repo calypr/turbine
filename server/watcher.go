@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -142,6 +143,7 @@ func (w *Watcher) submit(rec dbi.RunRecord, r runnerIface) {
 
 	backendID, err := r.RunTask(rec.Request)
 	if err != nil {
+		slog.Error("run dispatch failed", "run_id", rec.ID, "error", err)
 		w.finalize(rec.ID, generated_wes.SYSTEMERROR)
 		return
 	}
@@ -159,6 +161,7 @@ func (w *Watcher) pollStatus(rec dbi.RunRecord, runner runnerIface) {
 	state, err := runner.Status(rec.BackendID)
 	if err != nil {
 		// Transient backend error: keep the current state and retry later.
+		slog.Warn("run status poll failed", "run_id", rec.ID, "backend_id", rec.BackendID, "error", err)
 		w.arm(rec.ID, true)
 		return
 	}

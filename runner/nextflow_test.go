@@ -67,8 +67,8 @@ func assertTaskIOCommon(t *testing.T, last *map[string]any, tsURL string, workfl
 	if env["WORKFLOW_URL"] != workflowURL {
 		t.Errorf("env WORKFLOW_URL = %v, want %q", env["WORKFLOW_URL"], workflowURL)
 	}
-	if env["NXF_WORK"] != ContainerWorkPath {
-		t.Errorf("env NXF_WORK = %v, want %q", env["NXF_WORK"], ContainerWorkPath)
+	if env["NXF_LOCAL_SCRATCH"] != ContainerScratchPath {
+		t.Errorf("env NXF_LOCAL_SCRATCH = %v, want %q", env["NXF_LOCAL_SCRATCH"], ContainerScratchPath)
 	}
 	if env["NXF_OUT"] != ContainerOutPath {
 		t.Errorf("env NXF_OUT = %v, want %q", env["NXF_OUT"], ContainerOutPath)
@@ -98,9 +98,13 @@ func TestNextflowRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 	}
 
 	// The env should still carry NXF/WORKFLOW_* (the runner contract), but NO
-	// NXF_S3_* vars (S3 unconfigured).
+	// NXF_S3_* vars (S3 unconfigured). NXF_WORK falls back to the local path
+	// since no S3 output destination is configured.
 	assertTaskIOCommon(t, last, ts.URL, ContainerPipelinePath)
 	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
+	if env["NXF_WORK"] != ContainerWorkPath {
+		t.Errorf("env NXF_WORK = %v, want %q", env["NXF_WORK"], ContainerWorkPath)
+	}
 	if env["WORKFLOW_REVISION"] != "v1.0.0" {
 		t.Errorf("env WORKFLOW_REVISION = %v, want v1.0.0", env["WORKFLOW_REVISION"])
 	}
@@ -195,6 +199,12 @@ func TestNextflowRunTaskDeclaresS3IO(t *testing.T) {
 
 	assertTaskIOCommon(t, last, ts.URL, ContainerPipelinePath)
 	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
+	// A run id + S3 output destination means NXF_WORK is an s3:// URL under a
+	// "work/" prefix distinct from the published output's "runs/" prefix.
+	wantWorkDir := "s3://funnel/turbine/work/run-42/"
+	if env["NXF_WORK"] != wantWorkDir {
+		t.Errorf("env NXF_WORK = %v, want %q", env["NXF_WORK"], wantWorkDir)
+	}
 	wantNXFS3 := map[string]string{
 		"NXF_S3_ENDPOINT":   "http://127.0.0.1:9000",
 		"NXF_S3_ACCESS_KEY": "s2user",
@@ -224,20 +234,23 @@ func TestNextflowRunTaskDeclaresS3IO(t *testing.T) {
 		t.Errorf("output type = %v, want DIRECTORY", out["type"])
 	}
 
-	// Volumes should include /turbine/work (Nextflow -work-dir needs a rw mount).
+	// Volumes should include /turbine/scratch (Nextflow's own launch state
+	// needs a rw mount) but NOT /turbine/work, since NXF_WORK is s3:// here.
 	vols, ok := (*last)["volumes"].([]any)
 	if !ok {
 		t.Fatalf("expected volumes to be an array, got %v", (*last)["volumes"])
 	}
 	found := false
 	for _, v := range vols {
-		if s, _ := v.(string); s == ContainerWorkPath {
+		if s, _ := v.(string); s == ContainerScratchPath {
 			found = true
-			break
+		}
+		if s, _ := v.(string); s == ContainerWorkPath {
+			t.Errorf("volumes = %v, should not include %q when NXF_WORK is s3://", vols, ContainerWorkPath)
 		}
 	}
 	if !found {
-		t.Errorf("volumes = %v, should include %q", vols, ContainerWorkPath)
+		t.Errorf("volumes = %v, should include %q", vols, ContainerScratchPath)
 	}
 }
 

@@ -49,9 +49,18 @@ to build or run Turbine itself (generated bindings are committed).
   Fix only as part of the sprocket work.
 - **`runner_setup.go` still sets versions with a `switch r.(type)`** even though
   `Runner` now has `SetVersion`. It works; it's a known inconsistency to clean up.
-- **S2 is pinned to a fork** (`kellrott/s2` @ `5be53000…`, see `DEVELOP.md §3`).
-  Do **not** switch to the stock image — upstream SigV4 parsing breaks
-  minio-go's `PUT`.
+- **S2 now tracks `mojatter/s2` mainline** (the SigV4 header-parsing bug is
+  fixed upstream as of `mojatter/s2#204`) **plus a local patch**
+  (`test/s2-dirmarker-fix.patch`, applied automatically by `test-runner.py`'s
+  `s2 ensure`) for a separate, still-unfixed-upstream gap: mainline rejects
+  S3 "directory marker" keys (trailing `/`) by design, which Nextflow's
+  `nf-amazon` S3 provider needs for an `s3://` work dir. See `DEVELOP.md §3`.
+- **Nextflow's work dir is now S3-backed when S3 output is configured**
+  (`runner/nextflow.go` `buildTask` sets `NXF_WORK` to
+  `S3Config.RunWorkDir(runID)`) — this is the fix for the nested-TES-sub-task
+  path mismatch documented in `nest-execution-plan.md`. It falls back to a
+  local container path only when S3 isn't configured, which only works for
+  single-process pipelines (no nested TES tasks).
 - **`CGO_ENABLED=1`** is required for build/test (Fiber/fasthttp). The Makefile
   handles it; don't drop it when running `go build`/`go test` by hand.
 
