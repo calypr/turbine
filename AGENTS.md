@@ -17,10 +17,10 @@ via a [Funnel (TES)](https://github.com/calypr/funnel) backend.
 |------|------|
 | `cmd/` | Cobra CLI. `serve` mounts the generated WES handlers on Fiber v3 at `/ga4gh/wes/v1` on `:9080`. |
 | `server/` | `WESServer` handlers (`wes_server.go`), the **dispatch/poll loop** (`watcher.go`), engine registration (`runner_setup.go`). |
-| `runner/` | The `Runner` interface (`interface.go`), `nextflow.go` (the working runner), `status.go` (TES→WES map), + 4 stubs. |
+| `runner/` | The `Runner` interface (`interface.go`), `nextflow.go` and `sprocket.go` (working runners), `status.go` (TES→WES map), + 3 stubs. |
 | `dbi/` | `Database` interface (`interface.go`) + in-memory impl (`memory.go`) — the persistence seam. |
 | `internal/tesclient` | Hand-rolled minimal GA4GH TES client (intentionally **not** generated). |
-| `runners/` | Runner **images** (Dockerfile + entrypoint + README). `echo`/`nextflow` complete; others README-only stubs. |
+| `runners/` | Runner **images** (Dockerfile + entrypoint + README). `echo`/`nextflow`/`sprocket` complete; others README-only stubs. |
 | `apigen/` | **Generated** OpenAPI bindings — committed, **do not hand-edit.** |
 
 ## Run it
@@ -42,11 +42,9 @@ to build or run Turbine itself (generated bindings are committed).
 - **`DEVELOP.md` §2's status table lags the code — trust the source.** The
   WES→TES **dispatch bridge is implemented** (`server/watcher.go` calls
   `runner.RunTask`, then polls `Status`) and the **DB abstraction exists**
-  (`dbi/`). `NextflowRunner` is fully working. What remains is the **4 stub
-  runners** — `snakemake`, `sprocket`, `cromwell`, `galaxy` — whose
+  (`dbi/`). `NextflowRunner` and `SprocketRunner` are fully working. What
+  remains is the **3 stub runners** — `snakemake`, `cromwell`, `galaxy` — whose
   `RunTask`/`Status` return `"not implemented"` errors, plus wiring them to config.
-- **`runner/sproket.go` is a filename typo** — the type/ctor are `Sprocket*`.
-  Fix only as part of the sprocket work.
 - **`runner_setup.go` still sets versions with a `switch r.(type)`** even though
   `Runner` now has `SetVersion`. It works; it's a known inconsistency to clean up.
 - **S2 now tracks `mojatter/s2` mainline** (the SigV4 header-parsing bug is
@@ -79,13 +77,13 @@ to build or run Turbine itself (generated bindings are committed).
 
 ## Still to build (per `DEVELOP.md §2`, updated to match the code)
 
-1. **Implement the 4 stub runners** — engine: `snakemake`, `sprocket`;
+1. **Implement the 3 stub runners** — engine: `snakemake`;
    proxy: `cromwell`, `galaxy`. Each `runners/<engine>/README.md` documents its
    environment contract and the `tesTask` Turbine must emit.
 2. **Drive runners from config** (`image`/`server`/`version`/`TesServer`) in
    `server/runner_setup.go` (including a `proxy` branch, which is still missing).
 3. **A Postgres `dbi.Database` impl** — the in-memory one is the reference.
-4. **Hygiene:** `runner/sproket.go` typo; Makefile refs to non-existent
+4. **Hygiene:** Makefile refs to non-existent
    `tests/endpoints` and `scripts/run_coverage.sh`; LDFLAGS `-X` the
    `internal/version` package (not present in-tree — harmless no-op today).
 

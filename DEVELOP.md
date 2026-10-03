@@ -22,11 +22,20 @@ Turbine is a **working WES control plane**: it serves the full WES HTTP surface
 `engines`) talks to it end-to-end. A submitted run is recorded, then a single
 background **watcher** dispatches it to its `runner.Runner` (`RunTask`) and polls
 the backend (`Status`) to a terminal state. The **Nextflow runner** is fully
-implemented; **Snakemake, Sprocket, Cromwell, and Galaxy are still stubs**. The
+implemented, as is the **Sprocket runner** (WDL 1.3 via Sprocket's native TES
+backend); **Snakemake, Cromwell, and Galaxy are still stubs**. The
 mature, tested pieces are the **runner images** (`echo`, `nextflow`) and the
 **funnel/s2 test harness**. The remaining work is the four stub runners,
 config-driven wiring, and a Postgres backend (see
 [§2](#2-major-development-tasks-still-to-be-done)).
+
+---
+
+## TES deployment examples
+
+Examples of how various workflow engines can be configured to use TES can be found under
+https://github.com/vsmalladi/tes_examples These can provide material for the development of 
+the workflow runner containers. A submodule link to this repo can be found under `runners/tes_examples`
 
 ---
 
@@ -46,7 +55,7 @@ flowchart LR
     subgraph Turbine["Turbine (WES server, :9080)"]
         API["Generated WES handlers<br/>(apigen/server/wes)"]
         S["WESServer + Watcher<br/>(dbi.Database store)"]
-        R["runner.Runner<br/>(nextflow + 4 stubs)"]
+        R["runner.Runner<br/>(nextflow + sprocket + 3 stubs)"]
     end
     subgraph Backend["Funnel (TES server, :8000)"]
         F["local compute driver<br/>(host docker CLI)"]
@@ -71,13 +80,13 @@ flowchart LR
 | `server/wes_server.go` | `WESServer` — the WES handler implementation (reads/writes run state through `dbi.Database` + the runner `engines` map). Persists `INITIALIZING` (on submit) and `CANCELING` (on cancel). |
 | `server/watcher.go` | `Watcher` — the single background goroutine that submits unsubmitted runs (`runner.RunTask`) and polls their `Status` with per-run exponential backoff; finalizes `CANCELING → CANCELED`. |
 | `server/runner_setup.go` | `SetupRunners(cfg)` — registers one `runner.Runner` per configured engine, selecting the runner by which sub-config is set (priority `nextflow` > `galaxy` > `cromwell` > `sprocket` > `snakemake`). |
-| `runner/` | The `Runner` interface; `nextflow.go` is the **working** engine runner; `galaxy.go` / `cromwell.go` / `snakemake.go` / `sproket.go` (filename typo) are stubs; `status.go` maps TES→WES states. |
+| `runner/` | The `Runner` interface; `nextflow.go` and `sprocket.go` are the **working** engine runners; `galaxy.go` / `cromwell.go` / `snakemake.go` are stubs; `status.go` maps TES→WES states. |
 | `dbi/` | `Database` interface (`interface.go`) + the in-memory impl (`memory.go`) — the persistence seam. `StartDatabase` returns `nil` when no backend is configured so the caller falls back to memory. |
 | `internal/tesclient` | Minimal hand-rolled GA4GH **TES** client (`CreateTask` / `GetTask`) the engine runners use to talk to Funnel. Deliberately not generated. |
 | `config/base.go`, `default_config.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. |
 | `apigen/` | **Generated** OpenAPI bindings (`server/wes/wes.gen.go`, `client/wes/wes.gen.go`) + codegen configs. **Committed and tracked — do not hand-edit or gitignore.** |
 | `internal/wesclient` | Thin wrapper over the generated client (`NewClient`, `APIPath = /ga4gh/wes/v1`) so the CLI subcommands don't import `cmd`. |
-| `runners/` | Runner **images** (Dockerfile + entrypoint + README). `echo` and `nextflow` are complete; `snakemake`, `sprocket`, `cromwell`, `galaxy` are README-only stubs. |
+| `runners/` | Runner **images** (Dockerfile + entrypoint + README). `echo`, `nextflow`, and `sprocket` are complete; `snakemake`, `cromwell`, `galaxy` are README-only stubs. |
 | `test/` | The funnel/s2 test harness (see [§3](#3-setup-and-testing-with-the-funnels2-framework)). |
 | `ga4gh/workflow-execution-service-schemas/` | GA4GH schemas git submodule — the OpenAPI spec source of truth for codegen. |
 
@@ -152,13 +161,13 @@ source so a contributor can start immediately.
 | # | Task | Status | Evidence / where to start |
 |---|------|--------|---------------------------|
 | 1 | **WES→TES dispatch bridge** — turn `POST /ga4gh/wes/v1/runs` into a backend task and drive it to completion | **DONE** | `server/watcher.go` submits via `runner.RunTask`, stores the `BackendID`, then polls `runner.Status`; `RunWorkflow` (`server/wes_server.go`) records the run and returns the id. |
-| 2 | **Implement `Runner.RunTask`** — replace the stubs | **PARTIAL** | `runner/nextflow.go` is fully implemented (builds a top-level TES task, `Status` via `GetTask` + `MapTESStatus`). `galaxy` / `cromwell` / `snakemake` / `sprocket` return `"not implemented"` errors. |
+| 2 | **Implement `Runner.RunTask`** — replace the stubs | **PARTIAL** | `runner/nextflow.go` and `runner/sprocket.go` are fully implemented (build a top-level TES task, `Status` via `GetTask` + `MapTESStatus`). `galaxy` / `cromwell` / `snakemake` return `"not implemented"` errors. |
 | 3 | **Multi-engine routing** — pick the right runner per run | **DONE** | `WESServer.engineFor` / `Watcher.engineFor` resolve the requested engine (or the sole configured one); `RunWorkflow` records the chosen `EngineName` on the run. |
 | 4 | **Honor config in runners** — use `image`/`server`/`version`/`TesServer` | **PARTIAL** | Nextflow consumes `image` + `TesServer` + `version`. The four stubs ignore their `server`/`image`; `SetupRunners` has **no `Proxy` branch**, and `runner_setup.go` still sets versions with a `switch r.(type)` instead of `Runner.SetVersion`. |
-| 5 | **New runners** — Snakemake, Sprocket (engine); Cromwell, Galaxy (proxy) | **NOT STARTED** | `runners/{snakemake,sprocket,cromwell,galaxy}/` are README-only (each says "Status: stub — not yet implemented"). No Dockerfile/entrypoint yet. |
+| 5 | **New runners** — Snakemake (engine); Cromwell, Galaxy (proxy) | **PARTIAL** | `runners/sprocket/` is complete (Dockerfile, POSIX-sh entrypoint, test WDL, README). `runners/{snakemake,cromwell,galaxy}/` are still README-only stubs. |
 | 6 | **Database interface** — abstract storage for requests + job history | **DONE** | `dbi/interface.go` defines `Database`; `dbi/memory.go` is the working in-memory impl; `StartDatabase` + the `cmd/server` fallback wire it in. |
 | 7 | **Postgres backend** — implement that interface | **NOT STARTED** | `config.PostgresConfig{DSN}` is defined but unused: `StartDatabase` returns `nil` (→ memory) for everything except `memory`. Implement `Database` over Postgres. |
-| 8 | **Hygiene / loose ends** | **PARTIAL** | Filename typo `runner/sproket.go` (type/ctor are `Sprocket*`); `Makefile` references non-existent `tests/endpoints` (`test-unit` exclusion) and `scripts/run_coverage.sh` (`coverage*` targets); `internal/version` LDFLAGS target isn't in-tree (harmless no-op). |
+| 8 | **Hygiene / loose ends** | **PARTIAL** | `Makefile` references non-existent `tests/endpoints` (`test-unit` exclusion) and `scripts/run_coverage.sh` (`coverage*` targets); `internal/version` LDFLAGS target isn't in-tree (harmless no-op). |
 
 ### Priority order
 

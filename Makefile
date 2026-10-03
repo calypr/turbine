@@ -416,6 +416,44 @@ runner-echo-clean:
 	echo "Cleaned echo runner image and test workspace"
 
 # =============================================================================
+# Sprocket runner
+#
+# A WDL 1.3 runner built FROM the official Sprocket image. It runs a workflow
+# (fetched by URL at runtime) through Sprocket's TES executor against a TES
+# endpoint (typically Funnel). See runners/sprocket/README.md for the full
+# environment contract. Unlike the Nextflow runner, Sprocket natively executes
+# every task step via its TES backend — no per-step plugin is required.
+# =============================================================================
+RUNNER_SPROCKET_DIR ?= runners/sprocket
+RUNNER_SPROCKET_IMAGE ?= quay.io/calypr/turbine-sprocket
+RUNNER_SPROCKET_TAG ?= local
+RUNNER_SPROCKET_BASE ?= ghcr.io/stjude-rust-labs/sprocket
+RUNNER_SPROCKET_VERSION ?= v0.31.0
+
+.PHONY: runner-sprocket
+runner-sprocket:
+	@set -euo pipefail; \
+	if ! command -v docker >/dev/null 2>&1; then \
+	  echo "ERROR: docker is required for 'make runner-sprocket'."; \
+	  exit 1; \
+	fi; \
+	echo "Building Sprocket runner image $(RUNNER_SPROCKET_IMAGE):$(RUNNER_SPROCKET_TAG) (base $(RUNNER_SPROCKET_BASE):$(RUNNER_SPROCKET_VERSION))..."; \
+	docker build \
+	  --build-arg BASE_IMAGE="$(RUNNER_SPROCKET_BASE)" \
+	  --build-arg SPROCKET_VERSION="$(RUNNER_SPROCKET_VERSION)" \
+	  -t "$(RUNNER_SPROCKET_IMAGE):$(RUNNER_SPROCKET_TAG)" \
+	  "$(RUNNER_SPROCKET_DIR)"; \
+	echo "Built $(RUNNER_SPROCKET_IMAGE):$(RUNNER_SPROCKET_TAG)"
+
+.PHONY: runner-sprocket-clean
+runner-sprocket-clean:
+	@set -euo pipefail; \
+	echo "Cleaning Sprocket runner artifacts..."; \
+	docker image rm "$(RUNNER_SPROCKET_IMAGE):$(RUNNER_SPROCKET_TAG)" >/dev/null 2>&1 || true; \
+	rm -rf "$(RUNNER_TEST_WORKSPACE)"; \
+	echo "Cleaned runner image and test workspace"
+
+# =============================================================================
 # Funnel (native, non-docker)
 #
 # SHARED funnel launching framework, centralized in ./test so every workflow
@@ -441,6 +479,7 @@ runner-echo-clean:
 #   make s2-run             # start s2-server in the foreground
 #   make s2-status          # report whether the S2 S3 API port is up
 #   make s2-clean           # stop a running instance and remove the working dir
+#
 # =============================================================================
 # Shared test tooling directory (centralized funnel launching framework).
 TEST_DIR ?= test

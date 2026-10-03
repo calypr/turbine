@@ -28,3 +28,6 @@ engines:
   nextflow:
     nextflow:
       image: quay.io/calypr/turbine-nextflow:local
+  sprocket:
+    sprocket:
+      image: quay.io/calypr/turbine-sprocket:local
