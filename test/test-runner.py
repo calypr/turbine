@@ -72,15 +72,20 @@ DEFAULTS: Dict[str, Any] = {
     "keep": False,
     "workdir": str(DEFAULT_WORKDIR),
     "s2_workdir": os.environ.get("S2_WORKDIR", str(REPO_ROOT / ".s2")),
-    # mojatter/s2#204 (SigV4 header parsing) is merged upstream, so this tracks
-    # mainline rather than the old kellrott/s2 fork. A local patch (see
-    # S2_DIRMARKER_PATCH below) is still applied on top for directory-marker
-    # key support (see repo memory for why).
     "s2_repo": os.environ.get("S2_REPO", "https://github.com/mojatter/s2"),
-    "s2_commit": os.environ.get("S2_COMMIT", "1bc16db1bea752a0876659731a8f3cd65ddd1f02"),
+    "s2_commit": os.environ.get("S2_COMMIT", "v0.22.0"),
     "s2_src": os.environ.get("S2_SRC", ""),
     "s2_build": os.environ.get("S2_BUILD", ""),
     "s2_console": os.environ.get("S2_CONSOLE", "0") == "1",
+    "funnel_workdir": os.environ.get("FUNNEL_WORKDIR", str(REPO_ROOT / ".funnel")),
+    "funnel_repo": os.environ.get("FUNNEL_REPO", "https://github.com/calypr/funnel"),
+    "funnel_commit": os.environ.get("FUNNEL_COMMIT", "v0.11.14"),
+    "funnel_src": os.environ.get("FUNNEL_SRC", ""),
+    "funnel_build": os.environ.get("FUNNEL_BUILD", ""),
+    "host_funnel_endpoint": "auto",
+    "runner_funnel_endpoint": "auto",
+    "funnel_http_port": 8000,
+    "funnel_rpc_port": 9090,
 }
 
 
@@ -240,6 +245,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--s2-src", dest="s2_src")
     parser.add_argument("--s2-build", dest="s2_build")
     parser.add_argument("--s2-console", action="store_true", default=None, dest="s2_console")
+    parser.add_argument("--funnel-repo", dest="funnel_repo")
+    parser.add_argument("--funnel-commit", dest="funnel_commit")
+    parser.add_argument("--funnel-src", dest="funnel_src")
+    parser.add_argument("--funnel-build", dest="funnel_build")
+    parser.add_argument("--funnel-workdir", dest="funnel_workdir")
+    parser.add_argument("--runner-funnel-endpoint", dest="runner_funnel_endpoint")
+    parser.add_argument("--host-funnel-endpoint", dest="host_funnel_endpoint")
 
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
     p_test = sub.add_parser("test", help="Run the full end-to-end test (start services, submit a run, poll, teardown).")
@@ -250,6 +262,9 @@ def parse_args() -> argparse.Namespace:
     sub.add_parser("stop", help="Stop services previously started by 'launch' (reads PID files from the workdir).")
     p_s2 = sub.add_parser("s2", help="Manage the local S2-compatible S3 server.")
     p_s2.add_argument("action", choices=("ensure", "launch", "run", "stop", "status", "version", "clean"))
+
+    p_funnel = sub.add_parser("funnel", help="Manage the local Funnel service.")
+    p_funnel.add_argument("action", choices=("ensure", "launch", "run", "stop", "status", "version", "clean"))
 
     args = parser.parse_args()
     args.keep = getattr(args, "keep", None)
@@ -336,19 +351,12 @@ def s2_running(paths: Dict[str, Path]) -> Optional[int]:
         return None
 
 
-def s2_port_open(port: int) -> bool:
+def port_open(port: int) -> bool:
     try:
         with socket.create_connection(("127.0.0.1", port), timeout=1):
             return True
     except OSError:
         return False
-
-
-# Local patch for a directory-marker (trailing-slash S3 key) compatibility gap
-# mojatter/s2 doesn't support by design (see repo memory "RESOLVED 2026-10-01"
-# in turbine.md for the full investigation). Needed for Nextflow's nf-amazon
-# S3 filesystem provider, which PUTs a zero-byte "folder" key for its workDir.
-S2_DIRMARKER_PATCH = REPO_ROOT / "test" / "s2-dirmarker-fix.patch"
 
 
 def s2_ensure_binary(args: argparse.Namespace) -> Path:
@@ -369,8 +377,6 @@ def s2_ensure_binary(args: argparse.Namespace) -> Path:
         subprocess.run(["git", "clone", "--quiet", "--no-checkout", args.s2_repo, str(source)], check=True)
     subprocess.run(["git", "-C", str(source), "fetch", "--quiet", "--depth", "1", "origin", args.s2_commit], check=True)
     subprocess.run(["git", "-C", str(source), "checkout", "--quiet", "--force", "FETCH_HEAD"], check=True)
-    if S2_DIRMARKER_PATCH.is_file():
-        subprocess.run(["git", "-C", str(source), "apply", str(S2_DIRMARKER_PATCH)], check=True)
     binary.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["go", "build", "-o", str(binary), "./cmd/s2-server"], cwd=source, check=True)
     return binary
@@ -409,7 +415,7 @@ def s2_start(args: argparse.Namespace) -> int:
     paths["pid"].write_text(f"{process.pid}\n", encoding="utf-8")
     deadline = time.time() + 30
     while time.time() < deadline:
-        if s2_port_open(args.s2_port):
+        if port_open(args.s2_port):
             print(f"S2 started (pid {process.pid}) on 127.0.0.1:{args.s2_port}")
             return 0
         if process.poll() is not None:
@@ -438,6 +444,107 @@ def s2_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+def funnel_paths(args: argparse.Namespace) -> Dict[str, Path]:
+    workdir = Path(args.funnel_workdir).resolve()
+    configured_binary = args.funnel_build or os.environ.get("FUNNEL_BIN", "")
+    return {
+        "workdir": workdir,
+        "binary": Path(configured_binary) if configured_binary else workdir / "bin" / "funnel",
+        "source": Path(args.funnel_src).resolve() if args.funnel_src else workdir / "src",
+        "root": Path(os.environ.get("FUNNEL_ROOT", str(workdir))).resolve(),
+        "pid": workdir / "funnel.pid",
+        "log": workdir / "funnel.log",
+    }
+
+def funnel_genconfig(args: argparse.Namespace) -> int:
+
+    config = f"""
+Database: boltdb
+Compute: local
+EventWriters: [log]
+    
+BoltDB:
+    Path: {args.funnel_workdir}/data/funnel.db
+    
+Server:
+    HostName: {args.host_funnel_endpoint}
+    HTTPPort: \"{args.funnel_http_port}\"
+    RPCPort: \"{args.funnel_rpc_port}\"
+    
+Worker:
+    WorkDir: {args.funnel_workdir}/work
+"""
+    paths = funnel_paths(args)
+    config_path = paths["root"] / "config.yaml"
+    config_path.write_text(config, encoding="utf-8")
+    return config_path
+    
+
+def funnel_start(args: argparse.Namespace, watch: bool = False) -> int:
+    paths = funnel_paths(args)
+    binary = funnel_ensure_binary(args)
+    log = open(paths["log"], "a", encoding="utf-8")
+    funnel_config_path = funnel_genconfig(args)
+    process = subprocess.run(
+        [str(binary), "server", "run", "--config", str(funnel_config_path)],
+        cwd=str(REPO_ROOT),
+        env=funnel_environment(args, paths),
+    )
+
+    paths["pid"].write_text(f"{process.pid}\n", encoding="utf-8")
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if port_open(args.funnel_port):
+            print(f"Funnel started (pid {process.pid}) on 127.0.0.1:{args.funnel_port}")
+            if watch:
+                print(f"Watching Funnel logs at {paths['log']}")
+                with open(paths["log"], "r", encoding="utf-8") as f:
+                    f.seek(0, os.SEEK_END)
+                    while True:
+                        line = f.readline()
+                        if line:
+                            print(line, end="")
+                        else:
+                            time.sleep(0.5)
+            return 0
+        if process.poll() is not None:
+            break
+        time.sleep(0.5)
+    paths["pid"].unlink(missing_ok=True)
+    tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-2000:]
+    raise RuntimeError(f"Funnel did not start on :{args.funnel_port}\n{tail}")
+
+def funnel_environment(args: argparse.Namespace, paths: Dict[str, Path]) -> Dict[str, str]:
+    env = os.environ.copy()
+    env["FUNNEL_ROOT"] = str(paths["root"])
+    return env
+
+def funnel_ensure_binary(args: argparse.Namespace) -> Path:
+    paths = funnel_paths(args)
+    if not paths["binary"].exists():
+        subprocess.run(["git", "clone", "--branch", args.funnel_commit, args.funnel_repo, str(paths["source"])], check=True)
+        subprocess.run(["go", "build", "-o", str(paths["binary"])], cwd=str(paths["source"]), check=True)
+    return paths["binary"]
+
+def funnel_stop(args: argparse.Namespace) -> int:
+    paths = funnel_paths(args)
+    pid = funnel_running(paths)
+    if pid is not None:
+        os.kill(pid, signal.SIGTERM)
+        paths["pid"].unlink(missing_ok=True)
+    return 0
+
+def funnel_running(paths: Dict[str, Path]) -> int | None:
+    if not paths["pid"].exists():
+        return None
+    pid = int(paths["pid"].read_text(encoding="utf-8").strip())
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    return pid
+
+
 def cmd_s2(args: argparse.Namespace) -> int:
     paths = s2_paths(args)
     if args.action == "ensure":
@@ -456,7 +563,7 @@ def cmd_s2(args: argparse.Namespace) -> int:
     if args.action == "stop":
         return s2_stop(args)
     if args.action == "status":
-        if not s2_port_open(args.s2_port):
+        if not port_open(args.s2_port):
             print(f"S2 S3 API is not running on 127.0.0.1:{args.s2_port}")
             return 1
         pid = s2_running(paths)
@@ -470,11 +577,35 @@ def cmd_s2(args: argparse.Namespace) -> int:
             result = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
         print(result.stdout.strip() or result.stderr.strip() or "s2-server does not expose a version")
         return 0
-    s2_stop(args)
-    shutil.rmtree(paths["workdir"], ignore_errors=True)
-    print(f"Removed S2 workdir {paths['workdir']}")
-    return 0
+    raise RuntimeError(f"Unknown action: {args.action}")
 
+def cmd_funnel(args: argparse.Namespace) -> int:
+    paths = funnel_paths(args)
+    if args.action == "ensure":
+        print(funnel_ensure_binary(args))
+        return 0
+    if args.action == "launch":
+        return funnel_start(args, watch=False)
+    if args.action == "run":
+        return funnel_start(args, watch=True)
+    if args.action == "stop":
+        return funnel_stop(args)
+    if args.action == "status":
+        if not port_open(args.funnel_port):
+            print(f"Funnel API is not running on 127.0.0.1:{args.funnel_port}")
+            return 1
+        pid = funnel_running(paths)
+        suffix = f" (managed pid {pid})" if pid is not None else ""
+        print(f"Funnel API is up on 127.0.0.1:{args.funnel_port}{suffix}")
+        return 0
+    if args.action == "version":
+        binary = funnel_ensure_binary(args)
+        result = subprocess.run([str(binary), "version"], capture_output=True, text=True)
+        if result.returncode != 0:
+            result = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
+        print(result.stdout.strip() or result.stderr.strip() or "funnel does not expose a version")
+        return 0
+    raise RuntimeError(f"Unknown action: {args.action}")
 
 def preflight_core(args: argparse.Namespace) -> None:
     s2_bin = s2_paths(args)["binary"]
@@ -936,6 +1067,7 @@ COMMANDS = {
     "launch": cmd_launch,
     "stop": cmd_stop,
     "s2": cmd_s2,
+    "funnel": cmd_funnel,
 }
 
 
