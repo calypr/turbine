@@ -360,7 +360,7 @@ runner-nextflow-local:
 	python3 test/test-runner.py \
 	  --runner-image "$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" \
 	  --workdir "$(RUNNER_TEST_WORKSPACE)" \
-	  test
+	  test nextflow
 
 .PHONY: runner-nextflow-clean
 runner-nextflow-clean:

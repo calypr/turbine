@@ -5,7 +5,9 @@ Subcommand CLI (the subcommand is required):
 
   test    Full end-to-end harness: start S2, Funnel, and Turbine in-process,
           upload the workflow and input, submit a WES run, poll to a terminal
-          state, and tear the services down (unless --keep is set).
+          state, and tear the services down (unless --keep is set). Takes a
+          required engine: `test nextflow` (checksum pipeline, .nf) or
+          `test sprocket` (hello-world WDL 1.3 workflow).
   launch  Start S2, Funnel, and Turbine detached (they survive this process
       exiting), write a PID file per service under the workdir, print a
       summary, and exit. Use ``launch s2`` to launch only S2.
@@ -59,7 +61,6 @@ DEFAULTS: Dict[str, Any] = {
     "bucket": os.environ.get("S2_BUCKET", "funnel"),
     "output_prefix": "runs",
     "runner_image": "quay.io/calypr/turbine-nextflow:local",
-    "workflow_file": "runners/nextflow/test/main.nf",
     "runner_s3_endpoint": "auto",
     # Separate from runner_s3_endpoint: that one is baked into turbine's config
     # for the RUNNER CONTAINER to reach Funnel/S3 (needs a docker-gateway-style
@@ -199,7 +200,10 @@ def load_yaml_config(path: Path) -> Dict[str, Any]:
             data = data[wrapper]
             break
 
-    return {key: value for key, value in data.items() if key in DEFAULTS}
+    # engine-specific keys (engine, workflow_file) are accepted but not part of
+    # the built-in DEFAULTS; the per-engine defaults are resolved in parse_args.
+    known = set(DEFAULTS) | {"engine", "workflow_file"}
+    return {key: value for key, value in data.items() if key in known}
 
 
 def ensure_repo_relative(path_value: str) -> Path:
@@ -239,6 +243,7 @@ def parse_args() -> argparse.Namespace:
 
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
     p_test = sub.add_parser("test", help="Run the full end-to-end test (start services, submit a run, poll, teardown).")
+    p_test.add_argument("engine", choices=("nextflow", "sprocket"), help="Which runner to test end-to-end.")
     p_test.add_argument("--keep", action="store_true", default=None, help="Leave the services running after the test completes.")
     p_launch = sub.add_parser("launch", help="Start S2, Funnel, and Turbine detached and exit.")
     p_launch.add_argument("target", nargs="?", choices=("all", "s2"), default="all")
@@ -254,6 +259,7 @@ def parse_args() -> argparse.Namespace:
     command = getattr(args, "command", None)
     action = getattr(args, "action", None)
     target = getattr(args, "target", None)
+    engine = getattr(args, "engine", None)
     config = getattr(args, "config", None)
 
     # Merge with this precedence: built-in defaults < YAML file < CLI flag.
@@ -265,6 +271,18 @@ def parse_args() -> argparse.Namespace:
             source = file_values.get(key, DEFAULTS[key])
         values[key] = source
 
+    # engine-specific defaults: runner_image and workflow_file per engine.
+    engine = engine or (file_values.get("engine") if isinstance(file_values.get("engine"), str) else None) or "nextflow"
+    values["engine"] = engine
+    if values["runner_image"] == DEFAULTS["runner_image"]:
+        values["runner_image"] = {
+            "sprocket": "quay.io/calypr/turbine-sprocket:local",
+        }.get(engine, DEFAULTS["runner_image"])
+    if values.get("workflow_file") is None:
+        values["workflow_file"] = {
+            "sprocket": "runners/sprocket/test/hello_world.wdl",
+        }.get(engine, "runners/nextflow/test/main.nf")
+
     # --keep is a flag, so a missing flag must not wipe a `keep` from the file.
     keep = getattr(args, "keep", None)
     if keep is None:
@@ -274,6 +292,7 @@ def parse_args() -> argparse.Namespace:
     values["command"] = command
     values["action"] = action
     values["target"] = target
+    values["engine"] = engine
     values["config"] = config
 
     return argparse.Namespace(**values)
@@ -476,7 +495,7 @@ def preflight(args: argparse.Namespace) -> None:
     try:
         subprocess.run(["docker", "image", "inspect", args.runner_image], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except subprocess.CalledProcessError:
-        raise FileNotFoundError(f"Runner image not present: {args.runner_image}. Run: make runner-nextflow")
+        raise FileNotFoundError(f"Runner image not present: {args.runner_image}. Run: make runner-nextflow (nextflow) or make runner-sprocket (sprocket)")
 
 
 def write_funnel_config(path: Path, workdir: Path, http_port: int, s3_port: int, use_s3: bool) -> None:
@@ -523,6 +542,7 @@ def write_turbine_config(path: Path, args: argparse.Namespace, endpoint: str) ->
     if endpoint == "auto":
         endpoint = detect_docker_gateway()
 
+    engine = getattr(args, "engine", None) or "nextflow"
     s3_endpoint = f"http://{endpoint}:{args.s2_port}"
     config = {
         "tes_server": f"http://{endpoint}:{args.funnel_port}",
@@ -535,8 +555,8 @@ def write_turbine_config(path: Path, args: argparse.Namespace, endpoint: str) ->
             "output_prefix": args.output_prefix,
         },
         "engines": {
-            "nextflow": {
-                "nextflow": {
+            engine: {
+                engine: {
                     "image": args.runner_image,
                 }
             }
@@ -599,12 +619,21 @@ def build_checksum_payload() -> bytes:
 def submit_run(args: argparse.Namespace, workflow_url: str, file_url: str) -> str:
     boundary = "----TurbineHarnessBoundary"
     body = []
+    engine = getattr(args, "engine", None) or "nextflow"
+    if engine == "sprocket":
+        workflow_type = "wdl"
+        workflow_type_version = "1.3"
+        params_json = "{}"
+    else:
+        workflow_type = "nextflow"
+        workflow_type_version = "1.0"
+        params_json = json.dumps({"file": file_url})
     fields = {
-        "workflow_type": "nextflow",
-        "workflow_type_version": "1.0",
+        "workflow_type": workflow_type,
+        "workflow_type_version": workflow_type_version,
         "workflow_url": workflow_url,
-        "workflow_params": json.dumps({"file": file_url}),
-        "workflow_engine": "nextflow",
+        "workflow_params": params_json,
+        "workflow_engine": engine,
     }
     for name, value in fields.items():
         body.append(f"--{boundary}\r\n".encode("utf-8"))
@@ -648,7 +677,8 @@ def read_log_dir(args: argparse.Namespace, run_id: str) -> str:
     return str(outs.get("dir", ""))
 
 
-def verify_outputs(args: argparse.Namespace, output_dir: str, expected: Dict[str, str]) -> None:
+def download_output(args: argparse.Namespace, output_dir: str, rel_key: str) -> Optional[bytes]:
+    """Download a single object under the WES output dir. None when missing."""
     parsed = urlparse(output_dir)
     if parsed.scheme != "s3" or not parsed.netloc or not parsed.path.strip("/"):
         raise RuntimeError(f"WES returned an invalid output directory: {output_dir!r}")
@@ -670,16 +700,30 @@ def verify_outputs(args: argparse.Namespace, output_dir: str, expected: Dict[str
         region_name=args.s3_region,
         config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
     )
-    prefix = parsed.path.strip("/")
+    key = f"{parsed.path.strip('/')}/{rel_key.lstrip('/')}"
+    try:
+        return client.get_object(Bucket=parsed.netloc, Key=key)["Body"].read()
+    except Exception:
+        return None
+
+
+def verify_nextflow_outputs(args: argparse.Namespace, output_dir: str, expected: Dict[str, str]) -> None:
     for name, digest in expected.items():
-        key = f"{prefix}/checksums.{name}"
-        try:
-            body = client.get_object(Bucket=parsed.netloc, Key=key)["Body"].read().decode("utf-8")
-        except Exception as exc:
-            raise RuntimeError(f"missing S3 output s3://{parsed.netloc}/{key}") from exc
-        actual = body.split()[0] if body.split() else ""
+        body = download_output(args, output_dir, f"checksums.{name}")
+        if body is None:
+            raise RuntimeError(f"missing S3 output under {output_dir!r}: checksums.{name}")
+        actual = body.decode("utf-8").split()[0] if body.decode("utf-8").split() else ""
         if actual != digest:
             raise RuntimeError(f"checksum mismatch for {name}: expected {digest}, got {actual}")
+
+
+def verify_sprocket_outputs(args: argparse.Namespace, output_dir: str) -> None:
+    body = download_output(args, output_dir, "output.txt")
+    if body is None:
+        raise RuntimeError(f"missing S3 output under {output_dir!r}: output.txt")
+    text = body.decode("utf-8", errors="replace")
+    if "Hello World from Sprocket" not in text:
+        raise RuntimeError(f"unexpected sprocket output.txt contents: {text!r}")
 
 
 def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
@@ -745,24 +789,35 @@ def cmd_test(args: argparse.Namespace) -> int:
             if not service.wait_ready(timeout_sec=60):
                 raise RuntimeError(f"{service.name} did not become ready")
 
-        workflow_local = ensure_repo_relative(args.workflow_file)
-        workflow_url = upload_file(workflow_local, "pipeline/main.nf", args)
-        payload = build_checksum_payload()
-        checksum_path = workdir / "checksum-input.txt"
-        checksum_path.write_bytes(payload)
-        input_url = upload_file(checksum_path, "pipeline/checksum-input.txt", args)
+        engine = getattr(args, "engine", None) or "nextflow"
+        if engine == "sprocket":
+            workflow_url = upload_file(
+                ensure_repo_relative("runners/sprocket/test/hello_world.wdl"),
+                "pipeline/hello_world.wdl", args)
+            input_url = ""
+        else:
+            workflow_local = ensure_repo_relative(args.workflow_file)
+            workflow_url = upload_file(workflow_local, "pipeline/main.nf", args)
+            payload = build_checksum_payload()
+            checksum_path = workdir / "checksum-input.txt"
+            checksum_path.write_bytes(payload)
+            input_url = upload_file(checksum_path, "pipeline/checksum-input.txt", args)
 
         run_id = submit_run(args, workflow_url, input_url)
         final_state = poll_run(args, run_id)
         if final_state != "COMPLETE":
             raise RuntimeError(f"workflow {run_id} ended in {final_state}")
         output_dir = read_log_dir(args, run_id)
-        verify_outputs(args, output_dir, {
-            "md5": md5sum(payload),
-            "sha1": sha1sum(payload),
-            "sha256": sha256sum(payload),
-        })
-        print(f"run_id={run_id} state={final_state} output_dir={output_dir} checksums=ok")
+        if engine == "sprocket":
+            verify_sprocket_outputs(args, output_dir)
+            print(f"run_id={run_id} state={final_state} output_dir={output_dir} output=ok")
+        else:
+            verify_nextflow_outputs(args, output_dir, {
+                "md5": md5sum(payload),
+                "sha1": sha1sum(payload),
+                "sha256": sha256sum(payload),
+            })
+            print(f"run_id={run_id} state={final_state} output_dir={output_dir} checksums=ok")
         return 0
     except Exception as exc:
         print(f"harness failed: {exc}", file=sys.stderr)
