@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import mimetypes
 import os
 import signal
@@ -49,6 +50,54 @@ import tempfile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_WORKDIR = REPO_ROOT / ".test-runner"
+
+# Structured logging for the harness itself. `log()` is the single entry point
+# for operator-facing messages: it writes to stderr with a timestamp and level
+# so the harness output stays separate from the services' own stdout. The level
+# is bumped to DEBUG when --verbose is passed (see `configure_logging`).
+logger = logging.getLogger("test-runner")
+
+
+def configure_logging(verbose: bool) -> None:
+    """Point the harness logger at stderr at the requested verbosity (idempotent)."""
+    logger.setLevel(logging.DEBUG if verbose else logging.INFO)
+    for existing in list(logger.handlers):
+        if isinstance(existing, logging.StreamHandler):
+            logger.removeHandler(existing)
+    handler = logging.StreamHandler(sys.stderr)
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    )
+    logger.addHandler(handler)
+    logger.propagate = False
+
+
+def log(level: int, message: str) -> None:
+    """Emit an operator-facing message through the harness logger."""
+    logger.log(level, message)
+
+
+def info(message: str) -> None:
+    log(logging.INFO, message)
+
+
+def debug(message: str) -> None:
+    log(logging.DEBUG, message)
+
+
+def err(message: str) -> None:
+    log(logging.ERROR, message)
+
+
+def tail(path: Path, n: int) -> str:
+    """Return the last ``n`` non-empty lines of ``path`` ("" when unreadable)."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    kept = [line for line in lines if line.strip()]
+    return "\n".join(kept[-n:]) if kept else ""
+
 
 # Built-in defaults for every configurable option. The keys are the argparse
 # destination names (dashes from the CLI flags become underscores here) and also
@@ -90,6 +139,11 @@ DEFAULTS: Dict[str, Any] = {
     "runner_funnel_endpoint": "auto",
     "funnel_http_port": 8000,
     "funnel_rpc_port": 9090,
+    # verbose: enable DEBUG-level harness logging (the turbine server itself
+    # already logs at slog.LevelDebug to its log file). log_tail: number of log
+    # lines to show from each service on failure.
+    "verbose": os.environ.get("TEST_RUNNER_VERBOSE", "0") == "1",
+    "log_tail": 100,
 }
 
 
@@ -256,6 +310,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--funnel-workdir", dest="funnel_workdir")
     parser.add_argument("--runner-funnel-endpoint", dest="runner_funnel_endpoint")
     parser.add_argument("--host-funnel-endpoint", dest="host_funnel_endpoint")
+    parser.add_argument("--verbose", action="store_true", default=None, dest="verbose",
+                        help="Enable DEBUG-level harness logging (more detail on polling, status transitions, and request failures).")
+    parser.add_argument("--log-tail", type=int, default=None, dest="log_tail",
+                        help="Number of log lines to display from each service on failure (default: 100).")
 
     sub = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
     p_test = sub.add_parser("test", help="Run the full end-to-end test (start services, submit a run, poll, teardown).")
@@ -427,7 +485,7 @@ def s2_start(args: argparse.Namespace) -> int:
         time.sleep(0.5)
     paths["pid"].unlink(missing_ok=True)
     tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-2000:]
-    raise RuntimeError(f"S2 did not start on :{args.s2_port}\n{tail}")
+    raise RuntimeError(f"S2 did not start on :{args.s2_port} (full log: {paths['log']})\n{tail}")
 
 
 def s2_stop(args: argparse.Namespace) -> int:
@@ -616,7 +674,7 @@ def funnel_start(args: argparse.Namespace, watch: bool = False) -> int:
             time.sleep(0.5)
         paths["pid"].unlink(missing_ok=True)
         tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-2000:]
-        raise RuntimeError(f"Funnel did not start on :{args.funnel_port}\n{tail}")
+        raise RuntimeError(f"Funnel did not start on :{args.funnel_port} (full log: {paths['log']})\n{tail}")
 
     # Foreground: inherited stdout/stderr, then wait for readiness before blocking.
     process = subprocess.Popen(argv, cwd=str(REPO_ROOT), env=env)
@@ -939,18 +997,24 @@ def submit_run(args: argparse.Namespace, workflow_url: str, file_url: str) -> st
 
 def poll_run(args: argparse.Namespace, run_id: str) -> str:
     deadline = time.time() + args.timeout
+    last_state: Optional[str] = None
     while time.time() < deadline:
         status_url = f"http://127.0.0.1:{args.turbine_port}/ga4gh/wes/v1/runs/{run_id}/status"
         try:
             with request.urlopen(status_url, timeout=10) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
                 state = payload.get("state", "")
+                if state != last_state:
+                    info(f"run {run_id} state -> {state}")
+                    last_state = state
+                else:
+                    debug(f"run {run_id} state={state}")
                 if state in {"COMPLETE", "EXECUTOR_ERROR", "SYSTEM_ERROR", "CANCELED", "PREEMPTED"}:
                     return state
-        except Exception:
-            pass
+        except Exception as exc:
+            debug(f"run {run_id} status request failed: {exc!r}")
         time.sleep(2)
-    raise TimeoutError(f"workflow {run_id} did not reach a terminal state within {args.timeout}s")
+    raise TimeoutError(f"workflow {run_id} did not reach a terminal state within {args.timeout}s (last state: {last_state})")
 
 
 def read_log_dir(args: argparse.Namespace, run_id: str) -> str:
@@ -1010,6 +1074,25 @@ def verify_sprocket_outputs(args: argparse.Namespace, output_dir: str) -> None:
         raise RuntimeError(f"unexpected sprocket output.txt contents: {text!r}")
 
 
+def dump_service_logs(args: argparse.Namespace, services: List[Service]) -> None:
+    """Print the tail of each service's log file (most recent lines first).
+
+    Called on failure so the operator can see what each service (especially
+    Turbine) actually logged, rather than only the harness's own exception.
+    """
+    n = max(int(getattr(args, "log_tail", 100) or 0), 1)
+    for service in services:
+        log_path = Path(getattr(service, "log", None))
+        if not log_path or not log_path.is_file():
+            continue
+        body = tail(log_path, n)
+        if not body:
+            err(f"{service.name}: log {log_path} is empty")
+            continue
+        err(f"--- {service.name} log ({log_path}, last {n} lines) ---")
+        err(body)
+
+
 def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
     """Build (but do not start) the S2, Funnel, and Turbine services.
 
@@ -1059,57 +1142,74 @@ def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
 def cmd_test(args: argparse.Namespace) -> int:
     workdir = Path(args.workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
+    debug(f"workdir={workdir} engine={args.engine} turbine={args.turbine} keep={args.keep} verbose={args.verbose}")
 
     try:
         preflight(args)
     except Exception as exc:
-        print(f"preflight failed: {exc}", file=sys.stderr)
+        err(f"preflight failed: {exc}")
         return 2
+    info("preflight ok (binaries + runner image present)")
 
     services = build_services(args, workdir)
     try:
         for service in services:
+            debug(f"starting {service.name}: {' '.join(service.argv)}")
             service.start()
+            info(f"started {service.name} (pid {service.process.pid if service.process else '?'}) -> log {service.log}")
             if not service.wait_ready(timeout_sec=60):
                 raise RuntimeError(f"{service.name} did not become ready")
+            info(f"{service.name} is ready")
 
         engine = getattr(args, "engine", None) or "nextflow"
         if engine == "sprocket":
+            info("uploading workflow runners/sprocket/test/hello_world.wdl -> pipeline/hello_world.wdl")
             workflow_url = upload_file(
                 ensure_repo_relative("runners/sprocket/test/hello_world.wdl"),
                 "pipeline/hello_world.wdl", args)
             input_url = ""
         else:
             workflow_local = ensure_repo_relative(args.workflow_file)
+            info(f"uploading workflow {workflow_local} -> pipeline/main.nf")
             workflow_url = upload_file(workflow_local, "pipeline/main.nf", args)
             payload = build_checksum_payload()
             checksum_path = workdir / "checksum-input.txt"
             checksum_path.write_bytes(payload)
+            info("uploading checksum input -> pipeline/checksum-input.txt")
             input_url = upload_file(checksum_path, "pipeline/checksum-input.txt", args)
 
+        info(f"submitting WES run to http://127.0.0.1:{args.turbine_port} (engine={engine})")
         run_id = submit_run(args, workflow_url, input_url)
+        info(f"submitted run {run_id}; polling for a terminal state (timeout {args.timeout}s)")
         final_state = poll_run(args, run_id)
+        info(f"run {run_id} reached terminal state {final_state}")
         if final_state != "COMPLETE":
             raise RuntimeError(f"workflow {run_id} ended in {final_state}")
         output_dir = read_log_dir(args, run_id)
+        info(f"output dir: {output_dir}")
         if engine == "sprocket":
+            info("verifying sprocket outputs")
             verify_sprocket_outputs(args, output_dir)
-            print(f"run_id={run_id} state={final_state} output_dir={output_dir} output=ok")
+            info(f"run_id={run_id} state={final_state} output_dir={output_dir} output=ok")
         else:
+            info("verifying nextflow checksum outputs")
             verify_nextflow_outputs(args, output_dir, {
                 "md5": md5sum(payload),
                 "sha1": sha1sum(payload),
                 "sha256": sha256sum(payload),
             })
-            print(f"run_id={run_id} state={final_state} output_dir={output_dir} checksums=ok")
+            info(f"run_id={run_id} state={final_state} output_dir={output_dir} checksums=ok")
         return 0
     except Exception as exc:
-        print(f"harness failed: {exc}", file=sys.stderr)
+        err(f"harness failed: {exc}")
+        dump_service_logs(args, services)
         return 1
     finally:
         if not args.keep:
             for service in reversed(services):
                 service.stop()
+        else:
+            info("services left running (--keep); logs under " + str(workdir))
 
 
 def _read_pid(pid_file: Path) -> Optional[int]:
@@ -1226,6 +1326,7 @@ COMMANDS = {
 
 def main() -> int:
     args = parse_args()
+    configure_logging(bool(args.verbose))
     return COMMANDS[args.command](args)
 
 
