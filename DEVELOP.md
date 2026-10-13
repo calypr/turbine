@@ -248,7 +248,8 @@ a mock. Two background services back it:
   Execution Service (TES)** server, run **natively as a host process** (not in a
   container) to avoid docker-in-docker. Its `local` compute driver still shells out
   to the host `docker` CLI to run each step container — that is normal host docker,
-  not di-d. Managed by [`test/funnel.sh`](test/funnel.sh).
+  not di-d. Managed by `python3 test/test-runner.py funnel` and the `make funnel*`
+  targets.
 - **S2** ([mojatter/s2](https://github.com/mojatter/s2), a MinIO-compatible S3
   server) — lets runners exercise `s3://` inputs/outputs locally with no AWS account.
    Managed by `python3 test/test-runner.py s2` and the `make s2-*` targets.
@@ -310,7 +311,7 @@ Useful when driving the backend by hand or debugging.
 | `make funnel` | Ensure a Funnel binary exists (default: fetch). |
 | `make funnel-fetch` / `make funnel-build` | Download a release binary / build from source. |
 | `make funnel-run` | Start Funnel natively in the foreground (with local S3). |
-| `make funnel-version` / `make funnel-clean` | Print version / stop S2 + remove `.funnel`. |
+| `make funnel-version` / `make funnel-clean` | Print version / stop + remove `.funnel`. |
 | `make s2` (= `make s2-ensure`) | Build `s2-server` from source (or use `S2_BUILD`). |
 | `make s2-run` / `make s2-start` / `make s2-stop` | Run foreground / start background (+ PID) / stop. |
 | `make s2-status` / `make s2-clean` | Report whether `:9000` is up / stop + remove `.s2`. |
@@ -337,12 +338,13 @@ make s2-status   # confirm :9000 is up (exit 0 when ready)
 the host `docker` CLI for step containers):
 
 ```bash
+make s2-start     # bring up S2 first (only for `s3://` task I/O — skip with S3_ENABLED=0)
 make funnel       # ensure a Funnel binary exists (default: fetch v0.11.14)
-make funnel-run   # runs in the FOREGROUND; auto-starts S2 if not already up
+make funnel-run   # runs in the FOREGROUND (S3 config on when S3_ENABLED=1)
 ```
 
-`funnel-run` generates `.funnel/funnel.config.yaml` (local compute driver, bolt
-DB, and — when `S3_ENABLED=1` — a `GenericS3` backend pointed at S2 on
+`funnel-run` generates a Funnel config (local compute driver, bolt DB, and —
+when `S3_ENABLED=1` — a `GenericS3` backend pointed at S2 on
 `127.0.0.1:9000`). It blocks, so run it in its own terminal and leave it running.
 Verify it answers:
 
@@ -404,10 +406,8 @@ Cross-check the same run on the Funnel side (`GET /ga4gh/tes/v1/tasks/<id>` on
 
 ```bash
 # Ctrl-C the Turbine server, then:
-make funnel-clean       # stop S2 + remove .funnel
-# or, granularly:
-make s2-stop            # stop the background S2
-make s2-clean           # remove .s2
+make funnel-clean       # stop Funnel + remove .funnel
+make s2-clean           # stop S2 + remove .s2
 ```
 
 ### Useful env overrides (all optional)

@@ -42,6 +42,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib import request
 from urllib.parse import urlparse
+import platform
+import tarfile
+import tempfile
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -82,6 +85,7 @@ DEFAULTS: Dict[str, Any] = {
     "funnel_commit": os.environ.get("FUNNEL_COMMIT", "v0.11.14"),
     "funnel_src": os.environ.get("FUNNEL_SRC", ""),
     "funnel_build": os.environ.get("FUNNEL_BUILD", ""),
+    "funnel_fetch": os.environ.get("FUNNEL_GET", "fetch"),
     "host_funnel_endpoint": "auto",
     "runner_funnel_endpoint": "auto",
     "funnel_http_port": 8000,
@@ -444,6 +448,85 @@ def s2_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+def _detect_platform() -> tuple[str, str]:
+    """Return (os, arch) in the naming used by Funnel release assets."""
+    system = platform.system().lower()
+    if system == "linux":
+        os_name = "linux"
+    elif system == "darwin":
+        os_name = "darwin"
+    else:
+        raise RuntimeError(f"unsupported OS for Funnel fetch: {system}")
+    machine = platform.machine().lower()
+    if machine in ("x86_64", "amd64"):
+        arch = "amd64"
+    elif machine in ("aarch64", "arm64"):
+        arch = "arm64"
+    else:
+        raise RuntimeError(f"unsupported architecture for Funnel fetch: {machine}")
+    return os_name, arch
+
+
+def _curl_download(url: str, dest: Path) -> None:
+    """Download ``url`` to ``dest`` via curl (honors the environment's CA/proxy)."""
+    if shutil.which("curl") is None:
+        raise RuntimeError("'curl' is required to download the Funnel release binary")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        ["curl", "-fL", "--retry", "3", "--user-agent", "turbine-test-runner", "-o", str(dest), url],
+        check=True,
+    )
+
+
+def _verify_checksum_best_effort(base: str, version: str, tar_path: Path) -> None:
+    """Verify the download against the release checksums file; skip if unavailable."""
+    if shutil.which("curl") is None:
+        return
+    try:
+        data = subprocess.run(
+            ["curl", "-fsL", "--max-time", "30", f"{base}/funnel-{version}-checksums.txt"],
+            check=True,
+            capture_output=True,
+        ).stdout.decode("utf-8", "replace").splitlines()
+    except subprocess.CalledProcessError:
+        return
+    expected = next(
+        (parts[0] for line in data if (parts := line.split()) and len(parts) == 2 and parts[1] == tar_path.name),
+        None,
+    )
+    if expected:
+        actual = hashlib.sha256(tar_path.read_bytes()).hexdigest()
+        if actual != expected:
+            raise RuntimeError(f"checksum mismatch for {tar_path.name}: expected {expected}, got {actual}")
+
+
+def funnel_fetch_binary(args: argparse.Namespace, dest: Path) -> None:
+    """Download the Funnel release tarball and install its binary to ``dest``."""
+    os_name, arch = _detect_platform()
+    version = args.funnel_commit
+    base = f"https://github.com/calypr/funnel/releases/download/{version}"
+    url = f"{base}/funnel-{os_name}-{arch}-{version}.tar.gz"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="funnel-dl-") as tmp:
+        tar_path = Path(tmp) / f"funnel-{os_name}-{arch}-{version}.tar.gz"
+        _curl_download(url, tar_path)
+        _verify_checksum_best_effort(base, version, tar_path)
+        with tarfile.open(tar_path, "r:gz") as tar:
+            binary_member = next(
+                (m for m in tar.getmembers() if m.isfile() and m.name.split("/")[-1] == "funnel"),
+                None,
+            )
+            if binary_member is None:
+                raise RuntimeError(f"Funnel binary not found in the {os_name}/{arch} release archive")
+            extracted = tar.extractfile(binary_member)
+            if extracted is None:
+                raise RuntimeError(f"could not extract the Funnel binary from the release archive")
+            with dest.open("wb") as out:
+                shutil.copyfileobj(extracted, out)
+    dest.chmod(0o755)
+    print(f"fetched Funnel {version} ({os_name}/{arch}) -> {dest}")
+
+
 def funnel_paths(args: argparse.Namespace) -> Dict[str, Path]:
     workdir = Path(args.funnel_workdir).resolve()
     configured_binary = args.funnel_build or os.environ.get("FUNNEL_BIN", "")
@@ -457,22 +540,39 @@ def funnel_paths(args: argparse.Namespace) -> Dict[str, Path]:
     }
 
 def funnel_genconfig(args: argparse.Namespace) -> int:
+    # Funnel runs natively on the host in this flow; bind loopback unless a
+    # concrete address is requested (the "auto" default does not apply here).
+    host = args.host_funnel_endpoint if args.host_funnel_endpoint not in ("", "auto") else "127.0.0.1"
 
     config = f"""
 Database: boltdb
 Compute: local
 EventWriters: [log]
-    
+
 BoltDB:
     Path: {args.funnel_workdir}/data/funnel.db
-    
+
 Server:
-    HostName: {args.host_funnel_endpoint}
+    HostName: {host}
     HTTPPort: \"{args.funnel_http_port}\"
     RPCPort: \"{args.funnel_rpc_port}\"
     
 Worker:
     WorkDir: {args.funnel_workdir}/work
+"""
+    # Local S3 (S2) backend: by default connect Funnel to the local S2 server so
+    # runners' `s3://` inputs/outputs work (S3_ENABLED=1 default). Set
+    # S3_ENABLED=0 to run a pure local-storage Funnel.
+    if os.environ.get("S3_ENABLED", "1") == "1":
+        config += f"""
+AmazonS3:
+    Disabled: true
+
+GenericS3:
+    - Disabled: false
+      Endpoint: \"127.0.0.1:{args.s2_port}\"
+      Key: \"{args.s2_user}\"
+      Secret: \"{args.s2_pass}\"
 """
     paths = funnel_paths(args)
     config_path = paths["root"] / "config.yaml"
@@ -481,38 +581,56 @@ Worker:
     
 
 def funnel_start(args: argparse.Namespace, watch: bool = False) -> int:
+    """Start Funnel.
+
+    ``watch=False`` (``funnel launch``) spawns a detached, PID-tracked server
+    and returns once its port is ready. ``watch=True`` (``funnel run``) runs the
+    server in the foreground with inherited I/O, waits until the port is ready,
+    then blocks until Funnel exits, returning its exit code.
+    """
     paths = funnel_paths(args)
     binary = funnel_ensure_binary(args)
-    log = open(paths["log"], "a", encoding="utf-8")
     funnel_config_path = funnel_genconfig(args)
-    process = subprocess.run(
-        [str(binary), "server", "run", "--config", str(funnel_config_path)],
-        cwd=str(REPO_ROOT),
-        env=funnel_environment(args, paths),
-    )
+    argv = [str(binary), "server", "run", "--config", str(funnel_config_path)]
+    env = funnel_environment(args, paths)
 
-    paths["pid"].write_text(f"{process.pid}\n", encoding="utf-8")
+    if not watch:
+        paths["workdir"].mkdir(parents=True, exist_ok=True)
+        with paths["log"].open("wb") as log:
+            process = subprocess.Popen(
+                argv,
+                cwd=str(REPO_ROOT),
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        paths["pid"].write_text(f"{process.pid}\n", encoding="utf-8")
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if port_open(args.funnel_port):
+                print(f"Funnel started (pid {process.pid}) on 127.0.0.1:{args.funnel_port}")
+                return 0
+            if process.poll() is not None:
+                break
+            time.sleep(0.5)
+        paths["pid"].unlink(missing_ok=True)
+        tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-2000:]
+        raise RuntimeError(f"Funnel did not start on :{args.funnel_port}\n{tail}")
+
+    # Foreground: inherited stdout/stderr, then wait for readiness before blocking.
+    process = subprocess.Popen(argv, cwd=str(REPO_ROOT), env=env)
     deadline = time.time() + 30
     while time.time() < deadline:
         if port_open(args.funnel_port):
-            print(f"Funnel started (pid {process.pid}) on 127.0.0.1:{args.funnel_port}")
-            if watch:
-                print(f"Watching Funnel logs at {paths['log']}")
-                with open(paths["log"], "r", encoding="utf-8") as f:
-                    f.seek(0, os.SEEK_END)
-                    while True:
-                        line = f.readline()
-                        if line:
-                            print(line, end="")
-                        else:
-                            time.sleep(0.5)
-            return 0
+            break
         if process.poll() is not None:
             break
         time.sleep(0.5)
-    paths["pid"].unlink(missing_ok=True)
-    tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-2000:]
-    raise RuntimeError(f"Funnel did not start on :{args.funnel_port}\n{tail}")
+    if not port_open(args.funnel_port):
+        rc = process.wait()
+        raise RuntimeError(f"Funnel did not start on :{args.funnel_port} (exit code {rc})")
+    return process.wait()
 
 def funnel_environment(args: argparse.Namespace, paths: Dict[str, Path]) -> Dict[str, str]:
     env = os.environ.copy()
@@ -520,18 +638,47 @@ def funnel_environment(args: argparse.Namespace, paths: Dict[str, Path]) -> Dict
     return env
 
 def funnel_ensure_binary(args: argparse.Namespace) -> Path:
+    """Ensure a Funnel binary exists at ``paths['binary']``.
+
+    Fetches the signed release tarball by default; builds from source when
+    ``funnel_fetch == 'build'`` (the FUNNEL_GET knob). An existing executable
+    binary is always reused.
+    """
     paths = funnel_paths(args)
-    if not paths["binary"].exists():
-        subprocess.run(["git", "clone", "--branch", args.funnel_commit, args.funnel_repo, str(paths["source"])], check=True)
-        subprocess.run(["go", "build", "-o", str(paths["binary"])], cwd=str(paths["source"]), check=True)
-    return paths["binary"]
+    binary = paths["binary"]
+    if binary.is_file() and os.access(binary, os.X_OK):
+        return binary
+    if str(args.funnel_fetch).lower() in ("build", "source"):
+        if shutil.which("go") is None or shutil.which("git") is None:
+            raise RuntimeError("building Funnel from source requires both go and git")
+        source = paths["source"]
+        if not (source / ".git").is_dir():
+            if source.exists():
+                shutil.rmtree(source)
+            source.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", args.funnel_commit, args.funnel_repo, str(source)], check=True)
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["go", "build", "-buildvcs=false", "-o", str(binary), "."], cwd=str(source), check=True)
+        print(f"built Funnel {args.funnel_commit} -> {binary}")
+        return binary
+    funnel_fetch_binary(args, binary)
+    return binary
 
 def funnel_stop(args: argparse.Namespace) -> int:
     paths = funnel_paths(args)
     pid = funnel_running(paths)
-    if pid is not None:
-        os.kill(pid, signal.SIGTERM)
+    if pid is None:
         paths["pid"].unlink(missing_ok=True)
+        print("Funnel is not running")
+        return 0
+    os.kill(pid, signal.SIGTERM)
+    deadline = time.time() + 10
+    while time.time() < deadline and funnel_running(paths) is not None:
+        time.sleep(0.2)
+    if funnel_running(paths) is not None:
+        os.kill(pid, signal.SIGKILL)
+    paths["pid"].unlink(missing_ok=True)
+    print(f"Funnel stopped (pid {pid})")
     return 0
 
 def funnel_running(paths: Dict[str, Path]) -> int | None:
@@ -605,17 +752,23 @@ def cmd_funnel(args: argparse.Namespace) -> int:
             result = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
         print(result.stdout.strip() or result.stderr.strip() or "funnel does not expose a version")
         return 0
+    if args.action == "clean":
+        funnel_stop(args)
+        workdir = paths["workdir"]
+        print(f"removing Funnel working directory: {workdir}")
+        shutil.rmtree(workdir, ignore_errors=True)
+        return 0
     raise RuntimeError(f"Unknown action: {args.action}")
 
 def preflight_core(args: argparse.Namespace) -> None:
     s2_bin = s2_paths(args)["binary"]
-    funnel_bin = REPO_ROOT / ".funnel" / "bin" / "funnel"
+    funnel_bin = funnel_paths(args)["binary"]
     turbine_bin = ensure_repo_relative(args.turbine)
 
     if not s2_bin.exists():
         raise FileNotFoundError("S2 binary is missing. Run: python3 test/test-runner.py s2 ensure")
     if not funnel_bin.exists():
-        raise FileNotFoundError("Funnel binary is missing. Run: bash test/funnel.sh ensure")
+        raise FileNotFoundError("Funnel binary is missing. Run: python3 test/test-runner.py funnel ensure")
     if not turbine_bin.exists():
         raise FileNotFoundError("Turbine binary is missing. Run: make build")
 
@@ -881,7 +1034,7 @@ def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
     write_funnel_config(funnel_cfg, workdir, args.funnel_port, args.s2_port, use_s3=True)
     funnel_service = Service(
         name="funnel",
-        argv=[str(REPO_ROOT / ".funnel" / "bin" / "funnel"), "server", "run", "--config", str(funnel_cfg)],
+        argv=[str(funnel_paths(args)["binary"]), "server", "run", "--config", str(funnel_cfg)],
         env={**os.environ, "S3_ENABLED": "1"},
         cwd=str(REPO_ROOT),
         log=workdir / "funnel.log",

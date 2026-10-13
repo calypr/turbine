@@ -483,7 +483,6 @@ runner-sprocket-clean:
 # =============================================================================
 # Shared test tooling directory (centralized funnel launching framework).
 TEST_DIR ?= test
-FUNNEL_SCRIPT ?= $(TEST_DIR)/funnel.sh
 FUNNEL_VERSION ?= v0.11.14
 FUNNEL_WORKDIR ?= $(PWD)/.funnel
 FUNNEL_BIN ?= $(FUNNEL_WORKDIR)/bin/funnel
@@ -511,9 +510,11 @@ S2_SRC ?= $(S2_WORKDIR)/src
 S2_BUILD ?=
 S3_ENDPOINT_HOST ?= 127.0.0.1
 
-# Pass the full S3/S2 environment to funnel.sh so it and its Python S2 subprocess
-# agree on where the local S3 backend lives.
-S3_ENV := S3_ENABLED="$(S3_ENABLED)" S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" \
+# The full Funnel/S3/S2 environment shared by the Python harness (test-runner.py)
+# so funnel ensure/run/stop and its S2 subprocess agree on where the local S3
+# backend lives.
+FUNNEL_ENV := S3_ENABLED="$(S3_ENABLED)" \
+	S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" \
 	S2_PORT="$(S2_PORT)" S2_USER="$(S2_USER)" S2_PASSWORD="$(S2_PASSWORD)" \
 	S2_BUCKET="$(S2_BUCKET)" S2_ROOT="$(S2_ROOT)" S2_REPO="$(S2_REPO)" \
 	S2_COMMIT="$(S2_COMMIT)" S2_SRC="$(S2_SRC)" S2_BUILD="$(S2_BUILD)" \
@@ -521,38 +522,43 @@ S3_ENV := S3_ENABLED="$(S3_ENABLED)" S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN
 
 .PHONY: funnel
 funnel:
-	@bash "$(FUNNEL_SCRIPT)" ensure
+	@$(FUNNEL_ENV) \
+	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
+	FUNNEL_GET="$(FUNNEL_GET)" \
+	python3 "$(TEST_DIR)/test-runner.py" funnel ensure
 
 .PHONY: funnel-fetch
 funnel-fetch:
-	@FUNNEL_VERSION="$(FUNNEL_VERSION)" \
+	@$(FUNNEL_ENV) \
 	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	bash "$(FUNNEL_SCRIPT)" fetch
+	FUNNEL_COMMIT="$(FUNNEL_VERSION)" FUNNEL_GET="$(FUNNEL_GET)" \
+	python3 "$(TEST_DIR)/test-runner.py" funnel ensure
 
 .PHONY: funnel-build
 funnel-build:
-	@FUNNEL_VERSION="$(FUNNEL_VERSION)" \
+	@$(FUNNEL_ENV) \
 	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	bash "$(FUNNEL_SCRIPT)" build
+	FUNNEL_COMMIT="$(FUNNEL_VERSION)" FUNNEL_GET=build \
+	python3 "$(TEST_DIR)/test-runner.py" funnel ensure
 
 .PHONY: funnel-run
 funnel-run:
-	@$(S3_ENV) \
+	@$(FUNNEL_ENV) \
 	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
 	FUNNEL_HOST="$(FUNNEL_HOST)" FUNNEL_HTTP_PORT="$(FUNNEL_HTTP_PORT)" \
-	FUNNEL_RPC_PORT="$(FUNNEL_RPC_PORT)" FUNNEL_ALLOWED_DIRS="$(FUNNEL_ALLOWED_DIRS)" \
-	bash "$(FUNNEL_SCRIPT)" run
+	FUNNEL_RPC_PORT="$(FUNNEL_RPC_PORT)" \
+	python3 "$(TEST_DIR)/test-runner.py" funnel run
 
 .PHONY: funnel-version
 funnel-version:
 	@FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	bash "$(FUNNEL_SCRIPT)" version
+	python3 "$(TEST_DIR)/test-runner.py" funnel version
 
 .PHONY: funnel-clean
 funnel-clean:
-	@$(S3_ENV) \
-	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" \
-	bash "$(FUNNEL_SCRIPT)" clean
+	@$(FUNNEL_ENV) \
+	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
+	python3 "$(TEST_DIR)/test-runner.py" funnel clean
 
 # =============================================================================
 # S2 — local S3-compatible server (standalone lifecycle)
