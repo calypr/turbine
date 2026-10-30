@@ -340,6 +340,9 @@ def parse_args() -> argparse.Namespace:
     p_turbine = sub.add_parser("turbine", help="Manage the local Turbine WES server.")
     p_turbine.add_argument("action", choices=("ensure", "launch", "run", "stop", "status", "version", "clean"))
 
+    p_submit = sub.add_parser("submit", help="Submit a workflow to the local Turbine WES server.")
+    p_submit.add_argument("engine", choices=("nextflow", "sprocket"), help="Which runner to use for submission.")
+
     args = parser.parse_args()
     args.keep = getattr(args, "keep", None)
 
@@ -1301,6 +1304,54 @@ def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
     return [s2_service, funnel_service, turbine_service]
 
 
+def submit_workflow(args: argparse.Namespace, workdir: Path) -> None:
+    engine = getattr(args, "engine", None) or "nextflow"
+    if engine == "sprocket":
+        info("uploading workflow runners/sprocket/test/hello_world.wdl -> pipeline/hello_world.wdl")
+        workflow_url = upload_file(
+            ensure_repo_relative("runners/sprocket/test/hello_world.wdl"),
+            "pipeline/hello_world.wdl", args)
+        input_url = ""
+    else:
+        workflow_local = ensure_repo_relative(args.workflow_file)
+        info(f"uploading workflow {workflow_local} -> pipeline/main.nf")
+        workflow_url = upload_file(workflow_local, "pipeline/main.nf", args)
+        payload = build_checksum_payload()
+        checksum_path = workdir / "checksum-input.txt"
+        checksum_path.write_bytes(payload)
+        info("uploading checksum input -> pipeline/checksum-input.txt")
+        input_url = upload_file(checksum_path, "pipeline/checksum-input.txt", args)
+
+    """Submit a workflow to the Turbine WES server."""
+    wes_url = f"http://127.0.0.1:{args.turbine_port}/ga4gh/wes/v1"
+
+    info(f"submitting WES run to http://127.0.0.1:{args.turbine_port} (engine={engine})")
+    run_id = submit_run(args, workflow_url, input_url)
+    info(f"submitted run {run_id}; polling for a terminal state (timeout {args.timeout}s)")
+    final_state = poll_run(args, run_id)
+    info(f"run {run_id} reached terminal state {final_state}")
+    if final_state != "COMPLETE":
+        raise RuntimeError(f"workflow {run_id} ended in {final_state}")
+    output_dir = read_log_dir(args, run_id)
+    info(f"output dir: {output_dir}")
+    if engine == "sprocket":
+        info("verifying sprocket outputs")
+        verify_sprocket_outputs(args, output_dir)
+        info(f"run_id={run_id} state={final_state} output_dir={output_dir} output=ok")
+    else:
+        info("verifying nextflow checksum outputs")
+        verify_nextflow_outputs(args, output_dir, {
+            "md5": md5sum(payload),
+            "sha1": sha1sum(payload),
+            "sha256": sha256sum(payload),
+        })
+        info(f"run_id={run_id} state={final_state} output_dir={output_dir} checksums=ok")
+    return 0
+
+def cmd_submit(args: argparse.Namespace) -> int:
+    engine = getattr(args, "engine", None) or "nextflow"
+    return submit_workflow(args, engine)
+
 def cmd_test(args: argparse.Namespace) -> int:
     workdir = Path(args.workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
@@ -1484,6 +1535,7 @@ COMMANDS = {
     "s2": cmd_s2,
     "funnel": cmd_funnel,
     "turbine": cmd_turbine,
+    "submit": cmd_submit,
 }
 
 
