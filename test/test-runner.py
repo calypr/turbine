@@ -15,6 +15,12 @@ Subcommand CLI (the subcommand is required):
           reverse order (Turbine -> Funnel -> S2). Idempotent: a missing PID
           file is reported and skipped.
   s2      Manage S2 directly: ``s2 ensure|launch|run|stop|status|version|clean``.
+  funnel  Manage the local Funnel TES server:
+          ``funnel ensure|launch|run|stop|status|version|clean``.
+  turbine Manage the local Turbine WES server (the server in this repo):
+          ``turbine ensure|launch|run|stop|status|version|clean``. ``launch``
+          / ``run`` generate a WES config in the turbine workdir and start
+          ``<turbine> serve --config <config>``; ``stop`` reads the PID file.
 
 All configuration flags are GLOBAL (they appear before the subcommand) and are
 merged with this precedence: built-in defaults < YAML file (--config) < CLI flag.
@@ -105,6 +111,7 @@ def tail(path: Path, n: int) -> str:
 DEFAULTS: Dict[str, Any] = {
     "turbine": "./turbine",
     "turbine_port": 9080,
+    "turbine_workdir": os.environ.get("TURBINE_WORKDIR", str(REPO_ROOT / ".turbine")),
     "funnel_port": 8000,
     "s2_port": int(os.environ.get("S2_PORT", "9000")),
     "s2_user": os.environ.get("S2_USER", "s2user"),
@@ -284,6 +291,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config", help="Path to a YAML config file supplying any of the options below. CLI flags override the file.")
     parser.add_argument("--turbine", help="Path to the Turbine binary (repo-relative or absolute).")
     parser.add_argument("--turbine-port", type=int, dest="turbine_port")
+    parser.add_argument("--turbine-workdir", dest="turbine_workdir",
+                        help="Working directory for a Turbine service managed directly via the 'turbine' subcommand (PID/log/config files).")
     parser.add_argument("--funnel-port", type=int, dest="funnel_port")
     parser.add_argument("--s2-port", type=int, dest="s2_port")
     parser.add_argument("--s2-user", dest="s2_user")
@@ -327,6 +336,9 @@ def parse_args() -> argparse.Namespace:
 
     p_funnel = sub.add_parser("funnel", help="Manage the local Funnel service.")
     p_funnel.add_argument("action", choices=("ensure", "launch", "run", "stop", "status", "version", "clean"))
+
+    p_turbine = sub.add_parser("turbine", help="Manage the local Turbine WES server.")
+    p_turbine.add_argument("action", choices=("ensure", "launch", "run", "stop", "status", "version", "clean"))
 
     args = parser.parse_args()
     args.keep = getattr(args, "keep", None)
@@ -817,6 +829,156 @@ def cmd_funnel(args: argparse.Namespace) -> int:
         shutil.rmtree(workdir, ignore_errors=True)
         return 0
     raise RuntimeError(f"Unknown action: {args.action}")
+
+
+def turbine_paths(args: argparse.Namespace) -> Dict[str, Path]:
+    workdir = Path(args.turbine_workdir).resolve()
+    return {
+        "workdir": workdir,
+        "binary": ensure_repo_relative(args.turbine),
+        "config": workdir / "turbine.config.yaml",
+        "pid": workdir / "turbine.pid",
+        "log": workdir / "turbine.log",
+    }
+
+
+def turbine_running(paths: Dict[str, Path]) -> Optional[int]:
+    try:
+        pid = int(paths["pid"].read_text(encoding="utf-8").strip())
+        os.kill(pid, 0)
+        return pid
+    except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
+        return None
+
+
+def turbine_ensure_binary(args: argparse.Namespace) -> Path:
+    """Resolve the Turbine binary, building it from source if it is missing.
+
+    Unlike S2/Funnel there is no release tarball to fetch: Turbine is this
+    repository's Go module, so a missing binary is built with ``go build``
+    (``CGO_ENABLED=1`` — required for Fiber).
+    """
+    binary = ensure_repo_relative(args.turbine)
+    if binary.is_file() and os.access(binary, os.X_OK):
+        return binary
+    if shutil.which("go") is None:
+        raise RuntimeError(f"Turbine binary not found at {binary} and 'go' is unavailable to build it. Run: make build")
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env["CGO_ENABLED"] = "1"
+    subprocess.run(["go", "build", "-buildvcs=false", "-o", str(binary), "."], cwd=str(REPO_ROOT), env=env, check=True)
+    print(f"built Turbine -> {binary}")
+    return binary
+
+
+def turbine_start(args: argparse.Namespace, watch: bool = False) -> int:
+    """Start the Turbine WES server.
+
+    ``watch=False`` (``turbine launch``) spawns a detached, PID-tracked server
+    and returns once its port is ready. ``watch=True`` (``turbine run``) runs
+    the server in the foreground with inherited I/O, waits until the port is
+    ready, then blocks until Turbine exits, returning its exit code.
+    """
+    paths = turbine_paths(args)
+    binary = turbine_ensure_binary(args)
+    # Generate the WES config the server loads (engines + optional S3/TES).
+    # The endpoints may not be up yet for a standalone launch — that only
+    # matters at dispatch time, not for the server to start.
+    paths["workdir"].mkdir(parents=True, exist_ok=True)
+    write_turbine_config(paths["config"], args, args.runner_s3_endpoint)
+    argv = [str(binary), "serve", "--config", str(paths["config"])]
+    env = dict(os.environ)
+
+    if not watch:
+        with paths["log"].open("wb") as log:
+            process = subprocess.Popen(
+                argv,
+                cwd=str(REPO_ROOT),
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        paths["pid"].write_text(f"{process.pid}\n", encoding="utf-8")
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if port_open(args.turbine_port):
+                print(f"Turbine started (pid {process.pid}) on 127.0.0.1:{args.turbine_port}")
+                return 0
+            if process.poll() is not None:
+                break
+            time.sleep(0.5)
+        paths["pid"].unlink(missing_ok=True)
+        tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-2000:]
+        raise RuntimeError(f"Turbine did not start on :{args.turbine_port} (full log: {paths['log']})\n{tail}")
+
+    # Foreground: inherited stdout/stderr, then wait for readiness before blocking.
+    process = subprocess.Popen(argv, cwd=str(REPO_ROOT), env=env)
+    deadline = time.time() + 30
+    while time.time() < deadline:
+        if port_open(args.turbine_port):
+            break
+        if process.poll() is not None:
+            break
+        time.sleep(0.5)
+    if not port_open(args.turbine_port):
+        rc = process.wait()
+        raise RuntimeError(f"Turbine did not start on :{args.turbine_port} (exit code {rc})")
+    return process.wait()
+
+
+def turbine_stop(args: argparse.Namespace) -> int:
+    paths = turbine_paths(args)
+    pid = turbine_running(paths)
+    if pid is None:
+        paths["pid"].unlink(missing_ok=True)
+        print("Turbine is not running")
+        return 0
+    os.kill(pid, signal.SIGTERM)
+    deadline = time.time() + 10
+    while time.time() < deadline and turbine_running(paths) is not None:
+        time.sleep(0.2)
+    if turbine_running(paths) is not None:
+        os.kill(pid, signal.SIGKILL)
+    paths["pid"].unlink(missing_ok=True)
+    print(f"Turbine stopped (pid {pid})")
+    return 0
+
+
+def cmd_turbine(args: argparse.Namespace) -> int:
+    paths = turbine_paths(args)
+    if args.action == "ensure":
+        print(turbine_ensure_binary(args))
+        return 0
+    if args.action == "launch":
+        return turbine_start(args, watch=False)
+    if args.action == "run":
+        return turbine_start(args, watch=True)
+    if args.action == "stop":
+        return turbine_stop(args)
+    if args.action == "status":
+        if not port_open(args.turbine_port):
+            print(f"Turbine WES API is not running on 127.0.0.1:{args.turbine_port}")
+            return 1
+        pid = turbine_running(paths)
+        suffix = f" (managed pid {pid})" if pid is not None else ""
+        print(f"Turbine WES API is up on 127.0.0.1:{args.turbine_port}{suffix}")
+        return 0
+    if args.action == "version":
+        binary = turbine_ensure_binary(args)
+        result = subprocess.run([str(binary), "version"], capture_output=True, text=True)
+        if result.returncode != 0:
+            result = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
+        print((result.stdout or "").strip() or (result.stderr or "").strip() or "turbine does not expose a version")
+        return 0
+    if args.action == "clean":
+        turbine_stop(args)
+        workdir = paths["workdir"]
+        print(f"removing Turbine working directory: {workdir}")
+        shutil.rmtree(workdir, ignore_errors=True)
+        return 0
+    raise RuntimeError(f"Unknown action: {args.action}")
+
 
 def preflight_core(args: argparse.Namespace) -> None:
     s2_bin = s2_paths(args)["binary"]
@@ -1321,6 +1483,7 @@ COMMANDS = {
     "stop": cmd_stop,
     "s2": cmd_s2,
     "funnel": cmd_funnel,
+    "turbine": cmd_turbine,
 }
 
 
