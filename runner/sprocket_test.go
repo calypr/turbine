@@ -56,7 +56,7 @@ func TestSprocketRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 		WorkflowParams:        &params,
 	}
 
-	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, ts.URL, config.S3Config{})
+	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestSprocketRunTaskDeclaresSingleFileWorkflowAsFileInput(t *testing.T) {
 		WorkflowUrl:         "s3://funnel/pipeline/hello_world.wdl",
 	}
 
-	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, ts.URL, config.S3Config{})
+	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestSprocketRunTaskDeclaresS3IO(t *testing.T) {
 		Tags:                &tagged,
 	}
 
-	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, ts.URL, s3cfg())
+	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, config.TesConfig{Endpoint: ts.URL}, s3cfg())
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestSprocketRunTaskNoS3OutputWithoutRunID(t *testing.T) {
 		WorkflowUrl:         "s3://funnel/pipeline",
 	}
 
-	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, ts.URL, s3cfg())
+	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, config.TesConfig{Endpoint: ts.URL}, s3cfg())
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -231,7 +231,7 @@ func TestSprocketRunTaskNoS3OutputWithoutRunID(t *testing.T) {
 }
 
 func TestSprocketOutputDirHelper(t *testing.T) {
-	r := NewSprocketRunner(config.SprocketConfig{}, "", s3cfg())
+	r := NewSprocketRunner(config.SprocketConfig{}, config.TesConfig{}, s3cfg())
 	if got := r.OutputDirFor("run-7"); got != "s3://funnel/turbine/runs/run-7/" {
 		t.Errorf("OutputDirFor = %q, want s3://funnel/turbine/runs/run-7/", got)
 	}
@@ -240,14 +240,14 @@ func TestSprocketOutputDirHelper(t *testing.T) {
 	}
 
 	// No bucket -> no destination even with an id.
-	r2 := NewSprocketRunner(config.SprocketConfig{}, "", config.S3Config{OutputPrefix: "turbine"})
+	r2 := NewSprocketRunner(config.SprocketConfig{}, config.TesConfig{}, config.S3Config{OutputPrefix: "turbine"})
 	if got := r2.OutputDirFor("run-7"); got != "" {
 		t.Errorf("OutputDirFor without bucket = %q, want empty", got)
 	}
 }
 
 func TestSprocketSetupRequiresImageAndEndpoint(t *testing.T) {
-	r := NewSprocketRunner(config.SprocketConfig{}, "", config.S3Config{})
+	r := NewSprocketRunner(config.SprocketConfig{}, config.TesConfig{}, config.S3Config{})
 	if err := r.Setup(); err == nil {
 		t.Fatal("expected Setup to fail without image and endpoint")
 	}
@@ -265,7 +265,7 @@ func TestSprocketStatusMapsTESState(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, ts.URL, config.S3Config{})
+	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}

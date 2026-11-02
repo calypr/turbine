@@ -1,13 +1,19 @@
 package config
 
 type Config struct {
-	Server    string                  `json:"server"`     // IP address and port of the server
-	TesServer string                  `json:"tes_server"` // URL of the TES server
-	Engines   map[string]EngineConfig `json:"engines"`
+	Server string `json:"server"` // IP address and port of the server
+
+	Tes     TesConfig               `json:"tes"` // TES server configuration
+	Engines map[string]EngineConfig `json:"engines"`
 
 	S3 S3Config `json:"s3"` // Shared S3 credentials/endpoint for runners
 
 	Database DatabaseConfig `json:"database"`
+}
+
+type TesConfig struct {
+	Endpoint       string `json:"endpoint"`        // URL of the TES server
+	RunnerEndpoint string `json:"runner_endpoint"` // Address the TES server from the runner's perspective
 }
 
 // S3Config carries the S3 access an S3-enabled runner (e.g. Nextflow) uses to
@@ -15,10 +21,11 @@ type Config struct {
 // uses to reach S3 (the container view, e.g. a docker bridge gateway or
 // host.docker.internal). Region defaults to "us-east-1" when left empty.
 type S3Config struct {
-	AccessKey string `json:"access_key"`
-	SecretKey string `json:"secret_key"`
-	Region    string `json:"region"`
-	Endpoint  string `json:"endpoint"`
+	AccessKey      string `json:"access_key"`
+	SecretKey      string `json:"secret_key"`
+	Region         string `json:"region"`
+	Endpoint       string `json:"endpoint"`
+	RunnerEndpoint string `json:"runner_endpoint"` // Address the runner container uses to reach S3, blank to default to Endpoint
 
 	// OutputBucket is the S3 bucket the workflow output directory is copied to
 	// on run completion. If empty, the runner does not declare a task output.

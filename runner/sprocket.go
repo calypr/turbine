@@ -57,6 +57,8 @@ type SprocketRunner struct {
 	Image string
 	// TesEndpoint is the Funnel/TES URL the task's executor talks to.
 	TesEndpoint string
+	// TesRunnerEndpoint is the TES server address from the runner's perspective.
+	TesRunnerEndpoint string
 	// S3 carries the credentials/endpoint the runner uses to resolve s3://
 	// workflow URLs and to configure Sprocket's own S3 storage. Zero value
 	// (empty AccessKey) means no S3.
@@ -70,13 +72,14 @@ type SprocketRunner struct {
 // workflow task to that Funnel/TES server; s3 optionally seeds SPROCKET_S3_*
 // env the executor uses to configure Sprocket's own S3 storage (see the
 // entrypoint contract in runners/sprocket/entrypoint.sh).
-func NewSprocketRunner(conf config.SprocketConfig, tesEndpoint string, s3 config.S3Config) *SprocketRunner {
+func NewSprocketRunner(conf config.SprocketConfig, tes config.TesConfig, s3 config.S3Config) *SprocketRunner {
 	return &SprocketRunner{
-		VersionString: "latest",
-		Image:         conf.Image,
-		TesEndpoint:   tesEndpoint,
-		S3:            s3,
-		tes:           tesclient.NewClient(tesEndpoint),
+		VersionString:     "latest",
+		Image:             conf.Image,
+		TesEndpoint:       tes.Endpoint,
+		TesRunnerEndpoint: tes.RunnerEndpoint,
+		S3:                s3,
+		tes:               tesclient.NewClient(tes.Endpoint),
 	}
 }
 
@@ -169,13 +172,20 @@ func (r *SprocketRunner) buildTask(task wes.RunRequest) tesclient.Task {
 		"SPROCKET_OUTPUT_DIR": SprocketOutPath,
 		"SPROCKET_SCRATCH":    SprocketScratchPath,
 	}
+	if r.TesRunnerEndpoint != "" {
+		env["TES_ENDPOINT"] = r.TesRunnerEndpoint
+	}
 
 	if r.S3.AccessKey != "" && r.S3.Endpoint != "" {
 		region := r.S3.Region
 		if region == "" {
 			region = "us-east-1"
 		}
-		env["SPROCKET_S3_ENDPOINT"] = r.S3.Endpoint
+		if r.S3.RunnerEndpoint != "" {
+			env["SPROCKET_S3_ENDPOINT"] = r.S3.RunnerEndpoint
+		} else {
+			env["SPROCKET_S3_ENDPOINT"] = r.S3.Endpoint
+		}
 		env["SPROCKET_S3_ACCESS_KEY"] = r.S3.AccessKey
 		env["SPROCKET_S3_SECRET_KEY"] = r.S3.SecretKey
 		env["SPROCKET_S3_REGION"] = region

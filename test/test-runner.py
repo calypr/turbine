@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env python
 """Turbine + Funnel + Nextflow local test harness.
 
 Subcommand CLI (the subcommand is required):
@@ -120,13 +120,6 @@ DEFAULTS: Dict[str, Any] = {
     "bucket": os.environ.get("S2_BUCKET", "funnel"),
     "output_prefix": "runs",
     "runner_image": "quay.io/calypr/turbine-nextflow:local",
-    "runner_s3_endpoint": "auto",
-    # Separate from runner_s3_endpoint: that one is baked into turbine's config
-    # for the RUNNER CONTAINER to reach Funnel/S3 (needs a docker-gateway-style
-    # address); this one is used by THIS PROCESS's own boto3 calls (needs a
-    # host-reachable address). On Docker Desktop for macOS neither "auto"
-    # value is reachable from both sides, so they can't be the same knob.
-    "host_s3_endpoint": "auto",
     "timeout": 300,
     "keep": False,
     "workdir": str(DEFAULT_WORKDIR),
@@ -151,6 +144,23 @@ DEFAULTS: Dict[str, Any] = {
     # lines to show from each service on failure.
     "verbose": os.environ.get("TEST_RUNNER_VERBOSE", "0") == "1",
     "log_tail": 100,
+}
+
+RUNNER_IMAGES = {
+    "nextflow": "quay.io/calypr/turbine-nextflow:local",
+    "sprocket": "quay.io/calypr/turbine-sprocket:local"
+}
+
+# Hostnames of services: S2 and Funnel
+# These are launched as regular servers on the host, but 
+# the runner container needs to reach them via the host network
+# So there is a distinction between the host's address and the runner container's view of it.
+NETWORK = {
+    "s2_runner_host": "host.docker.internal",
+    "s2_host": "127.0.0.1",
+    "funnel_runner_host": "host.docker.internal",
+    "funnel_host": "127.0.0.1",
+    "turbine_host": "127.0.0.1",
 }
 
 
@@ -388,22 +398,6 @@ def parse_args() -> argparse.Namespace:
     values["config"] = config
 
     return argparse.Namespace(**values)
-
-
-def detect_docker_gateway() -> str:
-    try:
-        result = subprocess.run(
-            ["docker", "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
-        gateway = result.stdout.strip()
-        if gateway:
-            return gateway
-    except Exception:
-        pass
-    return "host.docker.internal"
 
 
 # ---------------------------------------------------------------------------
@@ -826,7 +820,7 @@ AmazonS3:
 
 GenericS3:
     - Disabled: false
-      Endpoint: \"127.0.0.1:{args.s2_port}\"
+      Endpoint: \"{NETWORK['s2_host']}:{args.s2_port}\"
       Key: \"{args.s2_user}\"
       Secret: \"{args.s2_pass}\"
 """
@@ -885,7 +879,7 @@ class TurbineRunner(ProcessRunner):
     def generate_config(self, args: argparse.Namespace, paths: Dict[str, Path]) -> Optional[Path]:
         # The endpoints may not be up yet for a standalone launch — that only
         # matters at dispatch time, not for the server to start.
-        write_turbine_config(paths["config"], args, args.runner_s3_endpoint)
+        write_turbine_config(paths["config"], args)
         return paths["config"]
 
     def run_argv(self, args: argparse.Namespace, paths: Dict[str, Path]) -> List[str]:
@@ -981,33 +975,34 @@ def write_funnel_config(path: Path, workdir: Path, http_port: int, s3_port: int,
     path.write_text("\n".join(content) + "\n", encoding="utf-8")
 
 
-def write_turbine_config(path: Path, args: argparse.Namespace, endpoint: str) -> None:
+def write_turbine_config(path: Path, args: argparse.Namespace) -> None:
     # Keep the config intentionally simple and explicit to match the repo's YAML layout.
     # The TES endpoint is the address the runner container uses to reach Funnel;
     # on Docker this must be the bridge gateway, not 127.0.0.1 (which resolves
     # to the container itself). The S3 endpoint already follows the same rule.
-    if endpoint == "auto":
-        endpoint = detect_docker_gateway()
 
-    engine = getattr(args, "engine", None) or "nextflow"
-    s3_endpoint = f"http://{endpoint}:{args.s2_port}"
+    engine_configs = {}
+    for k, v in RUNNER_IMAGES.items():
+        if k not in engine_configs:
+            engine_configs[k] = {k: {"image": v}}
+
+    
+    s3_endpoint = f"http://{NETWORK['s2_host']}:{args.s2_port}"
     config = {
-        "tes_server": f"http://{endpoint}:{args.funnel_port}",
+        "tes": {
+            "endpoint": f"http://{NETWORK['funnel_host']}:{args.funnel_port}",
+            "runner_endpoint": f"http://{NETWORK['funnel_runner_host']}:{args.funnel_port}",
+        },
         "s3": {
             "access_key": args.s2_user,
             "secret_key": args.s2_pass,
             "region": args.s3_region,
-            "endpoint": s3_endpoint,
+            "endpoint": NETWORK['s2_host'] + ":" + str(args.s2_port),
+            "runner_endpoint": NETWORK["s2_runner_host"] + ":" + str(args.s2_port),
             "output_bucket": args.bucket,
             "output_prefix": args.output_prefix,
         },
-        "engines": {
-            engine: {
-                engine: {
-                    "image": args.runner_image,
-                }
-            }
-        },
+        "engines": engine_configs,
     }
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
@@ -1025,10 +1020,8 @@ def upload_file(local_path: Path, key: str, args: argparse.Namespace) -> str:
     except ImportError as exc:  # pragma: no cover - environment guard
         raise RuntimeError("boto3 is required for the S3 upload harness") from exc
 
+    endpoint = f"http://{NETWORK['s2_host']}:{args.s2_port}"
     bucket = args.bucket
-    endpoint = args.host_s3_endpoint
-    if endpoint == "auto":
-        endpoint = "http://127.0.0.1:%d" % args.s2_port
     client = boto3.client(
         "s3",
         endpoint_url=endpoint,
@@ -1144,7 +1137,7 @@ def download_output(args: argparse.Namespace, output_dir: str, rel_key: str) -> 
 
     endpoint = args.host_s3_endpoint
     if endpoint == "auto":
-        endpoint = "http://127.0.0.1:%d" % args.s2_port
+        endpoint = f"http://{NETWORK['s2_runner_host']}:{args.s2_port}"
     client = boto3.client(
         "s3",
         endpoint_url=endpoint,
@@ -1227,7 +1220,7 @@ def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
         cwd=str(REPO_ROOT),
         log=workdir / "funnel.log",
         port=args.funnel_port,
-        ready_url=f"http://127.0.0.1:{args.funnel_port}/ga4gh/tes/v1/service-info",
+        ready_url=f"http://{NETWORK['funnel_runner_host']}:{args.funnel_port}/ga4gh/tes/v1/service-info",
     )
 
     turbine_cfg = workdir / "turbine.config.yaml"
@@ -1239,7 +1232,7 @@ def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
         cwd=str(REPO_ROOT),
         log=workdir / "turbine.log",
         port=args.turbine_port,
-        ready_url=f"http://127.0.0.1:{args.turbine_port}/ga4gh/wes/v1/service-info",
+        ready_url=f"http://{NETWORK['turbine_runner_host']}:{args.turbine_port}/ga4gh/wes/v1/service-info",
     )
     return [s2_service, funnel_service, turbine_service]
 
@@ -1263,9 +1256,9 @@ def submit_workflow(args: argparse.Namespace, workdir: Path) -> None:
         input_url = upload_file(checksum_path, "pipeline/checksum-input.txt", args)
 
     """Submit a workflow to the Turbine WES server."""
-    wes_url = f"http://127.0.0.1:{args.turbine_port}/ga4gh/wes/v1"
+    wes_url = f"http://{NETWORK['turbine_host']}:{args.turbine_port}/ga4gh/wes/v1"
 
-    info(f"submitting WES run to http://127.0.0.1:{args.turbine_port} (engine={engine})")
+    info(f"submitting WES run to http://{NETWORK['turbine_host']}:{args.turbine_port} (engine={engine})")
     run_id = submit_run(args, workflow_url, input_url)
     info(f"submitted run {run_id}; polling for a terminal state (timeout {args.timeout}s)")
     final_state = poll_run(args, run_id)

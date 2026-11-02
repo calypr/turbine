@@ -21,13 +21,13 @@ func (s *WESServer) SetupRunners(cfg config.Config) {
 		var r runner.Runner
 
 		if ec.Nextflow != nil {
-			r = runner.NewNextflowRunner(*ec.Nextflow, cfg.TesServer, cfg.S3)
+			r = runner.NewNextflowRunner(*ec.Nextflow, cfg.Tes, cfg.S3)
 		} else if ec.Galaxy != nil {
 			r = runner.NewGalaxyRunner(*ec.Galaxy)
 		} else if ec.Cromwell != nil {
 			r = runner.NewCromwellRunner(*ec.Cromwell)
 		} else if ec.Sprocket != nil {
-			r = runner.NewSprocketRunner(*ec.Sprocket, cfg.TesServer, cfg.S3)
+			r = runner.NewSprocketRunner(*ec.Sprocket, cfg.Tes, cfg.S3)
 		} else if ec.Snakemake != nil {
 			r = runner.NewSnakemakeRunner(*ec.Snakemake)
 		}

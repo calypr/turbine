@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"sync"
 	"time"
@@ -185,6 +186,8 @@ func (s *WESServer) RunWorkflow(ctx context.Context, req generated_wes.RunWorkfl
 	if err != nil {
 		return runWorkflowBadRequest("workflow_engine_parameters must be a JSON object with string values"), nil
 	}
+
+	slog.Info("run workflow", "workflow_type", workflowType, "workflow_type_version", workflowTypeVersion, "workflow_url", workflowURL)
 
 	runRequest := generated_wes.RunRequest{
 		WorkflowType:        workflowType,

@@ -73,13 +73,13 @@ type NextflowRunner struct {
 // workflow task to that Funnel/TES server; s3 optionally seeds NXF_S3_* env the
 // executor uses to pull s3:// workflows and inputs (see the entrypoint contract
 // in runners/nextflow/entrypoint.sh).
-func NewNextflowRunner(conf config.NextflowConfig, tesEndpoint string, s3 config.S3Config) *NextflowRunner {
+func NewNextflowRunner(conf config.NextflowConfig, tes config.TesConfig, s3 config.S3Config) *NextflowRunner {
 	return &NextflowRunner{
 		VersionString: "latest",
 		Image:         conf.Image,
-		TesEndpoint:   tesEndpoint,
+		TesEndpoint:   tes.Endpoint,
 		S3:            s3,
-		tes:           tesclient.NewClient(tesEndpoint),
+		tes:           tesclient.NewClient(tes.Endpoint),
 	}
 }
 

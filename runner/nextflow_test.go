@@ -88,7 +88,7 @@ func TestNextflowRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 		WorkflowParams:        &params,
 	}
 
-	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL, config.S3Config{})
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestNextflowRunTaskDeclaresSingleFileWorkflowAsFileInput(t *testing.T) {
 		WorkflowUrl:         "s3://funnel/pipeline/main.nf",
 	}
 
-	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL, config.S3Config{})
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestNextflowRunTaskDeclaresS3IO(t *testing.T) {
 		Tags:                &tagged,
 	}
 
-	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL, s3cfg())
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, config.TesConfig{Endpoint: ts.URL}, s3cfg())
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -264,7 +264,7 @@ func TestNextflowRunTaskNoS3OutputWithoutRunID(t *testing.T) {
 		WorkflowUrl:         "s3://funnel/pipeline",
 	}
 
-	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL, s3cfg())
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, config.TesConfig{Endpoint: ts.URL}, s3cfg())
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -277,7 +277,7 @@ func TestNextflowRunTaskNoS3OutputWithoutRunID(t *testing.T) {
 }
 
 func TestNextflowOutputDirHelper(t *testing.T) {
-	r := NewNextflowRunner(config.NextflowConfig{}, "", s3cfg())
+	r := NewNextflowRunner(config.NextflowConfig{}, config.TesConfig{}, s3cfg())
 	if got := r.OutputDirFor("run-7"); got != "s3://funnel/turbine/runs/run-7/" {
 		t.Errorf("OutputDirFor = %q, want s3://funnel/turbine/runs/run-7/", got)
 	}
@@ -286,14 +286,14 @@ func TestNextflowOutputDirHelper(t *testing.T) {
 	}
 
 	// No bucket -> no destination even with an id.
-	r2 := NewNextflowRunner(config.NextflowConfig{}, "", config.S3Config{OutputPrefix: "turbine"})
+	r2 := NewNextflowRunner(config.NextflowConfig{}, config.TesConfig{}, config.S3Config{OutputPrefix: "turbine"})
 	if got := r2.OutputDirFor("run-7"); got != "" {
 		t.Errorf("OutputDirFor without bucket = %q, want empty", got)
 	}
 }
 
 func TestNextflowSetupRequiresImageAndEndpoint(t *testing.T) {
-	r := NewNextflowRunner(config.NextflowConfig{}, "", config.S3Config{})
+	r := NewNextflowRunner(config.NextflowConfig{}, config.TesConfig{}, config.S3Config{})
 	if err := r.Setup(); err == nil {
 		t.Fatal("expected Setup to fail without image and endpoint")
 	}
@@ -311,7 +311,7 @@ func TestNextflowStatusMapsTESState(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, ts.URL, config.S3Config{})
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}

@@ -56,6 +56,7 @@ func NewWatcher(srv *WESServer) *Watcher {
 
 // Start launches the watcher's background loop.
 func (w *Watcher) Start() {
+	slog.Info("starting watcher")
 	go w.loop()
 }
 
@@ -128,6 +129,7 @@ func (w *Watcher) process(rec dbi.RunRecord) {
 // submit dispatches a run to its runner and records the backend id on success.
 // On failure the run is finalized as SYSTEMERROR.
 func (w *Watcher) submit(rec dbi.RunRecord, r runnerIface) {
+	slog.Info("submit", "run_id", rec.ID)
 	// rec.Request is a deep copy (from ListActiveRuns), so it is safe to set the
 	// run-id tag on it. The WES request itself does not carry its own id (the id
 	// is minted by db.AddRun after the request is received), so runners that need

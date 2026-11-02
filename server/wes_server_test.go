@@ -286,7 +286,7 @@ func TestServiceInfoReflectsConfiguredEngines(t *testing.T) {
 	t.Parallel()
 
 	cfg := config.Config{
-		TesServer: "http://tes.example",
+		Tes: config.TesConfig{Endpoint: "http://tes.example"},
 		Engines: map[string]config.EngineConfig{
 			"nextflow": {Version: "24.10", Nextflow: &config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}},
 			"galaxy":   {Galaxy: &config.GalaxyConfig{}}, // no version -> should default to "latest"
@@ -350,7 +350,7 @@ func TestDispatchPollsRunnerToComplete(t *testing.T) {
 	defer tes.Close()
 
 	cfg := config.Config{
-		TesServer: tes.URL,
+		Tes: config.TesConfig{Endpoint: tes.URL},
 		Engines: map[string]config.EngineConfig{
 			"nextflow": {Nextflow: &config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}},
 		},
