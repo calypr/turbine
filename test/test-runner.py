@@ -46,7 +46,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.nonmultipart import MIMENonMultipart
 from io import BytesIO
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, ClassVar, Dict, List, Optional
 from urllib import request
 from urllib.parse import urlparse
 import platform
@@ -132,7 +132,7 @@ DEFAULTS: Dict[str, Any] = {
     "workdir": str(DEFAULT_WORKDIR),
     "s2_workdir": os.environ.get("S2_WORKDIR", str(REPO_ROOT / ".s2")),
     "s2_repo": os.environ.get("S2_REPO", "https://github.com/mojatter/s2"),
-    "s2_commit": os.environ.get("S2_COMMIT", "v0.22.0"),
+    "s2_commit": os.environ.get("S2_COMMIT", "v0.29.0"),
     "s2_src": os.environ.get("S2_SRC", ""),
     "s2_build": os.environ.get("S2_BUILD", ""),
     "s2_console": os.environ.get("S2_CONSOLE", "0") == "1",
@@ -406,27 +406,15 @@ def detect_docker_gateway() -> str:
     return "host.docker.internal"
 
 
-def s2_paths(args: argparse.Namespace) -> Dict[str, Path]:
-    workdir = Path(args.s2_workdir).resolve()
-    configured_binary = args.s2_build or os.environ.get("S2_BIN", "")
-    return {
-        "workdir": workdir,
-        "binary": Path(configured_binary) if configured_binary else workdir / "bin" / "s2-server",
-        "source": Path(args.s2_src).resolve() if args.s2_src else workdir / "src",
-        "root": Path(os.environ.get("S2_ROOT", str(workdir / "data"))).resolve(),
-        "pid": workdir / "s2.pid",
-        "log": workdir / "s2.log",
-    }
-
-
-def s2_running(paths: Dict[str, Path]) -> Optional[int]:
-    try:
-        pid = int(paths["pid"].read_text(encoding="utf-8").strip())
-        os.kill(pid, 0)
-        return pid
-    except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
-        return None
-
+# ---------------------------------------------------------------------------
+# Service runner base class
+#
+# s2, Funnel, and Turbine all follow the same lifecycle (ensure binary,
+# generate a config, start detached or foreground, stop, report status,
+# show version, clean out the workdir). The three per-service function
+# families below used to duplicate all of that logic; the concrete
+# ``*Runner`` classes only supply the service-specific bits.
+# ---------------------------------------------------------------------------
 
 def port_open(port: int) -> bool:
     try:
@@ -436,89 +424,244 @@ def port_open(port: int) -> bool:
         return False
 
 
-def s2_ensure_binary(args: argparse.Namespace) -> Path:
-    paths = s2_paths(args)
-    binary = paths["binary"]
-    if binary.is_file() and os.access(binary, os.X_OK):
-        return binary
-    if args.s2_build:
-        raise FileNotFoundError(f"S2_BUILD is not an executable file: {args.s2_build}")
+class ProcessRunner:
+    """Shared lifecycle for a managed local service (S2, Funnel, Turbine).
 
-    if shutil.which("go") is None or shutil.which("git") is None:
-        raise RuntimeError("building S2 requires both go and git")
-    source = paths["source"]
-    if not (source / ".git").is_dir():
-        if source.exists():
-            shutil.rmtree(source)
-        source.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["git", "clone", "--quiet", "--no-checkout", args.s2_repo, str(source)], check=True)
-    subprocess.run(["git", "-C", str(source), "fetch", "--quiet", "--depth", "1", "origin", args.s2_commit], check=True)
-    subprocess.run(["git", "-C", str(source), "checkout", "--quiet", "--force", "FETCH_HEAD"], check=True)
-    binary.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["go", "build", "-o", str(binary), "./cmd/s2-server"], cwd=source, check=True)
-    return binary
+    A concrete subclass supplies the per-service hooks (``display``,
+    ``port``, ``paths``, ``ensure_binary``, ``environment``, ``run_argv``);
+    everything else (launch/run/stop/status/version/clean dispatch) is
+    inherited unchanged.
+    """
 
+    name: ClassVar[str] = ""          # short name used in lifecycle messages ("S2", "Funnel", "Turbine")
+    service: ClassVar[str] = ""       # fuller name used in status messages ("Funnel API", "Turbine WES API"); defaults to name
+    ready_timeout: ClassVar[int] = 30
 
-def s2_environment(args: argparse.Namespace, paths: Dict[str, Path]) -> Dict[str, str]:
-    env = dict(os.environ)
-    env.update({
-        "S2_SERVER_USER": args.s2_user,
-        "S2_SERVER_PASSWORD": args.s2_pass,
-        "S2_SERVER_BUCKETS": args.bucket,
-        "S2_SERVER_ROOT": str(paths["root"]),
-        "S2_SERVER_CONSOLE_LISTEN": ":9001" if args.s2_console else "",
-    })
-    return env
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if not getattr(cls, "service", ""):
+            cls.service = cls.name
 
+    # -- Per-service hooks (subclasses) ------------------------------------
 
-def s2_start(args: argparse.Namespace) -> int:
-    paths = s2_paths(args)
-    existing = s2_running(paths)
-    if existing is not None:
-        print(f"S2 already running (pid {existing} on :{args.s2_port})")
-        return 0
-    binary = s2_ensure_binary(args)
-    paths["root"].mkdir(parents=True, exist_ok=True)
-    paths["workdir"].mkdir(parents=True, exist_ok=True)
-    with paths["log"].open("wb") as log:
-        process = subprocess.Popen(
-            [str(binary), "-listen", f":{args.s2_port}"],
-            cwd=str(REPO_ROOT),
-            env=s2_environment(args, paths),
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
-    paths["pid"].write_text(f"{process.pid}\n", encoding="utf-8")
-    deadline = time.time() + 30
-    while time.time() < deadline:
-        if port_open(args.s2_port):
-            print(f"S2 started (pid {process.pid}) on 127.0.0.1:{args.s2_port}")
+    def port(self, args: argparse.Namespace) -> int:
+        raise NotImplementedError
+
+    def paths(self, args: argparse.Namespace) -> Dict[str, Path]:
+        """Required keys: workdir, binary, pid, log."""
+        raise NotImplementedError
+
+    def ensure_binary(self, args: argparse.Namespace) -> Path:
+        raise NotImplementedError
+
+    def environment(self, args: argparse.Namespace, paths: Dict[str, Path]) -> Dict[str, str]:
+        return dict(os.environ)
+
+    def prepare(self, args: argparse.Namespace, paths: Dict[str, Path]) -> None:
+        """Create any extra directories the service needs before start (e.g. S2's data root)."""
+        return None
+
+    def run_argv(self, args: argparse.Namespace, paths: Dict[str, Path]) -> List[str]:
+        raise NotImplementedError
+
+    def version_note(self) -> str:
+        return "does not expose a version"
+
+    # -- Shared lifecycle (base class) -------------------------------------
+
+    def pid_of(self, paths: Dict[str, Path]) -> Optional[int]:
+        """PID from the service's PID file, or None when absent/dead."""
+        try:
+            pid = int(paths["pid"].read_text(encoding="utf-8").strip())
+        except (FileNotFoundError, ValueError):
+            return None
+        try:
+            os.kill(pid, 0)
+        except (ProcessLookupError, PermissionError):
+            return None
+        return pid
+
+    def _wait_for_ready(self, args: argparse.Namespace, process: "subprocess.Popen", paths: Dict[str, Path]) -> bool:
+        deadline = time.time() + self.ready_timeout
+        while time.time() < deadline:
+            if port_open(self.port(args)):
+                return True
+            if process.poll() is not None:
+                return False
+            time.sleep(0.5)
+        return False
+
+    def _start(self, args: argparse.Namespace, paths: Dict[str, Path]) -> tuple[List[str], Dict[str, str]]:
+        self.prepare(args, paths)
+        paths["workdir"].mkdir(parents=True, exist_ok=True)
+        self.generate_config(args, paths)
+        argv = self.run_argv(args, paths)
+        env = self.environment(args, paths)
+        return argv, env
+
+    def launch(self, args: argparse.Namespace) -> int:
+        """Start the service detached (own session, PID-tracked); return once its port is ready."""
+        paths = self.paths(args)
+        existing = self.pid_of(paths)
+        if existing is not None:
+            print(f"{self.name} already running (pid {existing} on :{self.port(args)})")
             return 0
-        if process.poll() is not None:
-            break
-        time.sleep(0.5)
-    paths["pid"].unlink(missing_ok=True)
-    tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-2000:]
-    raise RuntimeError(f"S2 did not start on :{args.s2_port} (full log: {paths['log']})\n{tail}")
-
-
-def s2_stop(args: argparse.Namespace) -> int:
-    paths = s2_paths(args)
-    pid = s2_running(paths)
-    if pid is None:
+        self.ensure_binary(args)
+        argv, env = self._start(args, paths)
+        with paths["log"].open("wb") as log:
+            process = subprocess.Popen(
+                argv,
+                cwd=str(REPO_ROOT),
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        paths["pid"].write_text(f"{process.pid}\n", encoding="utf-8")
+        if self._wait_for_ready(args, process, paths):
+            print(f"{self.name} started (pid {process.pid}) on 127.0.0.1:{self.port(args)}")
+            return 0
         paths["pid"].unlink(missing_ok=True)
-        print("S2 is not running")
+        tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-2000:]
+        raise RuntimeError(f"{self.name} did not start on :{self.port(args)} (full log: {paths['log']})\n{tail}")
+
+    def run(self, args: argparse.Namespace) -> int:
+        """Run the service in the foreground with inherited I/O; block until it exits."""
+        paths = self.paths(args)
+        self.ensure_binary(args)
+        argv, env = self._start(args, paths)
+        process = subprocess.Popen(argv, cwd=str(REPO_ROOT), env=env)
+        if not self._wait_for_ready(args, process, paths):
+            rc = process.wait()
+            raise RuntimeError(f"{self.name} did not start on :{self.port(args)} (exit code {rc})")
+        return process.wait()
+
+    def stop(self, args: argparse.Namespace) -> int:
+        paths = self.paths(args)
+        pid = self.pid_of(paths)
+        if pid is None:
+            paths["pid"].unlink(missing_ok=True)
+            print(f"{self.name} is not running")
+            return 0
+        os.kill(pid, signal.SIGTERM)
+        deadline = time.time() + 10
+        while time.time() < deadline and self.pid_of(paths) is not None:
+            time.sleep(0.2)
+        if self.pid_of(paths) is not None:
+            os.kill(pid, signal.SIGKILL)
+        paths["pid"].unlink(missing_ok=True)
+        print(f"{self.name} stopped (pid {pid})")
         return 0
-    os.kill(pid, signal.SIGTERM)
-    deadline = time.time() + 10
-    while time.time() < deadline and s2_running(paths) is not None:
-        time.sleep(0.2)
-    if s2_running(paths) is not None:
-        os.kill(pid, signal.SIGKILL)
-    paths["pid"].unlink(missing_ok=True)
-    print(f"S2 stopped (pid {pid})")
-    return 0
+
+    def status(self, args: argparse.Namespace) -> int:
+        if not port_open(self.port(args)):
+            print(f"{self.service} is not running on 127.0.0.1:{self.port(args)}")
+            return 1
+        pid = self.pid_of(self.paths(args))
+        suffix = f" (managed pid {pid})" if pid is not None else ""
+        print(f"{self.service} is up on 127.0.0.1:{self.port(args)}{suffix}")
+        return 0
+
+    def version(self, args: argparse.Namespace) -> int:
+        binary = self.ensure_binary(args)
+        result = subprocess.run([str(binary), "version"], capture_output=True, text=True)
+        if result.returncode != 0:
+            result = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
+        print(result.stdout.strip() or result.stderr.strip() or f"{self.name.lower()} {self.version_note()}")
+        return 0
+
+    def clean(self, args: argparse.Namespace) -> int:
+        self.stop(args)
+        workdir = self.paths(args)["workdir"]
+        print(f"removing {self.name.lower()} working directory: {workdir}")
+        shutil.rmtree(workdir, ignore_errors=True)
+        return 0
+
+    def handle_action(self, args: argparse.Namespace) -> int:
+        """Dispatch ``args.action`` over the shared six-action lifecycle."""
+        action = args.action
+        if action == "ensure":
+            print(self.ensure_binary(args))
+            return 0
+        if action == "launch":
+            return self.launch(args)
+        if action == "run":
+            return self.run(args)
+        if action == "stop":
+            return self.stop(args)
+        if action == "status":
+            return self.status(args)
+        if action == "version":
+            return self.version(args)
+        if action == "clean":
+            return self.clean(args)
+        raise RuntimeError(f"Unknown action: {action}")
+
+
+class S2Runner(ProcessRunner):
+    """Local S2-compatible S3 server (built from source)."""
+
+    name = "S2"
+    service = "S2 S3 API"
+
+    def port(self, args: argparse.Namespace) -> int:
+        return int(args.s2_port)
+
+    def paths(self, args: argparse.Namespace) -> Dict[str, Path]:
+        workdir = Path(args.s2_workdir).resolve()
+        configured_binary = args.s2_build or os.environ.get("S2_BIN", "")
+        return {
+            "workdir": workdir,
+            "binary": Path(configured_binary) if configured_binary else workdir / "bin" / "s2-server",
+            "source": Path(args.s2_src).resolve() if args.s2_src else workdir / "src",
+            "root": Path(os.environ.get("S2_ROOT", str(workdir / "data"))).resolve(),
+            "pid": workdir / "s2.pid",
+            "log": workdir / "s2.log",
+        }
+
+    def ensure_binary(self, args: argparse.Namespace) -> Path:
+        paths = self.paths(args)
+        binary = paths["binary"]
+        if binary.is_file() and os.access(binary, os.X_OK):
+            return binary
+        if args.s2_build:
+            raise FileNotFoundError(f"S2_BUILD is not an executable file: {args.s2_build}")
+        if shutil.which("go") is None or shutil.which("git") is None:
+            raise RuntimeError("building S2 requires both go and git")
+        source = paths["source"]
+        if not (source / ".git").is_dir():
+            if source.exists():
+                shutil.rmtree(source)
+            source.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "clone", "--quiet", "--no-checkout", args.s2_repo, str(source)], check=True)
+        subprocess.run(["git", "-C", str(source), "fetch", "--quiet", "--depth", "1", "origin", args.s2_commit], check=True)
+        subprocess.run(["git", "-C", str(source), "checkout", "--quiet", "--force", "FETCH_HEAD"], check=True)
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["go", "build", "-o", str(binary), "./cmd/s2-server"], cwd=source, check=True)
+        return binary
+
+    def prepare(self, args: argparse.Namespace, paths: Dict[str, Path]) -> None:
+        paths["root"].mkdir(parents=True, exist_ok=True)
+
+    def environment(self, args: argparse.Namespace, paths: Dict[str, Path]) -> Dict[str, str]:
+        env = dict(os.environ)
+        env.update({
+            "S2_SERVER_USER": args.s2_user,
+            "S2_SERVER_PASSWORD": args.s2_pass,
+            "S2_SERVER_BUCKETS": args.bucket,
+            "S2_SERVER_ROOT": str(paths["root"]),
+            "S2_SERVER_CONSOLE_LISTEN": ":9001" if args.s2_console else "",
+        })
+        return env
+
+    def run_argv(self, args: argparse.Namespace, paths: Dict[str, Path]) -> List[str]:
+        return [str(paths["binary"]), "-listen", f":{self.port(args)}"]
+
+    def version_note(self) -> str:
+        return "s2-server does not expose a version"
+
+    def generate_config(self, args: argparse.Namespace, paths: Dict[str, Path]) -> Optional[Path]:
+        return None
 
 
 def _detect_platform() -> tuple[str, str]:
@@ -600,27 +743,67 @@ def funnel_fetch_binary(args: argparse.Namespace, dest: Path) -> None:
     print(f"fetched Funnel {version} ({os_name}/{arch}) -> {dest}")
 
 
-def funnel_paths(args: argparse.Namespace) -> Dict[str, Path]:
-    workdir = Path(args.funnel_workdir).resolve()
-    configured_binary = args.funnel_build or os.environ.get("FUNNEL_BIN", "")
-    return {
-        "workdir": workdir,
-        "binary": Path(configured_binary) if configured_binary else workdir / "bin" / "funnel",
-        "source": Path(args.funnel_src).resolve() if args.funnel_src else workdir / "src",
-        "root": Path(os.environ.get("FUNNEL_ROOT", str(workdir))).resolve(),
-        "pid": workdir / "funnel.pid",
-        "log": workdir / "funnel.log",
-    }
+class FunnelRunner(ProcessRunner):
+    """Local Funnel TES server (release binary, or built from source)."""
 
-def funnel_genconfig(args: argparse.Namespace) -> int:
-    # Funnel runs natively on the host in this flow; bind loopback unless a
-    # concrete address is requested (the "auto" default does not apply here).
-    host = args.host_funnel_endpoint if args.host_funnel_endpoint not in ("", "auto") else "127.0.0.1"
+    name = "Funnel"
+    service = "Funnel API"
 
-    config = f"""
+    def port(self, args: argparse.Namespace) -> int:
+        return int(args.funnel_port)
+
+    def paths(self, args: argparse.Namespace) -> Dict[str, Path]:
+        workdir = Path(args.funnel_workdir).resolve()
+        configured_binary = args.funnel_build or os.environ.get("FUNNEL_BIN", "")
+        return {
+            "workdir": workdir,
+            "binary": Path(configured_binary) if configured_binary else workdir / "bin" / "funnel",
+            "source": Path(args.funnel_src).resolve() if args.funnel_src else workdir / "src",
+            "root": Path(os.environ.get("FUNNEL_ROOT", str(workdir))).resolve(),
+            "pid": workdir / "funnel.pid",
+            "log": workdir / "funnel.log",
+        }
+
+    def ensure_binary(self, args: argparse.Namespace) -> Path:
+        """Fetch the signed release tarball by default; build from source when
+        ``funnel_fetch == 'build'`` (the FUNNEL_GET knob). An existing executable
+        binary is always reused.
+        """
+        paths = self.paths(args)
+        binary = paths["binary"]
+        if binary.is_file() and os.access(binary, os.X_OK):
+            return binary
+        if str(args.funnel_fetch).lower() in ("build", "source"):
+            if shutil.which("go") is None or shutil.which("git") is None:
+                raise RuntimeError("building Funnel from source requires both go and git")
+            source = paths["source"]
+            if not (source / ".git").is_dir():
+                if source.exists():
+                    shutil.rmtree(source)
+                source.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", args.funnel_commit, args.funnel_repo, str(source)], check=True)
+            binary.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["go", "build", "-buildvcs=false", "-o", str(binary), "."], cwd=str(source), check=True)
+            print(f"built Funnel {args.funnel_commit} -> {binary}")
+            return binary
+        funnel_fetch_binary(args, binary)
+        return binary
+
+    def generate_config(self, args: argparse.Namespace, paths: Dict[str, Path]) -> Optional[Path]:
+        # Funnel runs natively on the host in this flow; bind loopback unless a
+        # concrete address is requested (the "auto" default does not apply here).
+        host = args.host_funnel_endpoint if args.host_funnel_endpoint not in ("", "auto") else "127.0.0.1"
+
+        config = f"""
 Database: boltdb
 Compute: local
 EventWriters: [log]
+
+Logger:
+  # Logging levels: debug, info, error
+  Level: debug
+  # Write logs to this path. If empty, logs are written to stderr.
+  OutputFile: ""
 
 BoltDB:
     Path: {args.funnel_workdir}/data/funnel.db
@@ -629,15 +812,15 @@ Server:
     HostName: {host}
     HTTPPort: \"{args.funnel_http_port}\"
     RPCPort: \"{args.funnel_rpc_port}\"
-    
+
 Worker:
     WorkDir: {args.funnel_workdir}/work
 """
-    # Local S3 (S2) backend: by default connect Funnel to the local S2 server so
-    # runners' `s3://` inputs/outputs work (S3_ENABLED=1 default). Set
-    # S3_ENABLED=0 to run a pure local-storage Funnel.
-    if os.environ.get("S3_ENABLED", "1") == "1":
-        config += f"""
+        # Local S3 (S2) backend: by default connect Funnel to the local S2 server so
+        # runners' `s3://` inputs/outputs work (S3_ENABLED=1 default). Set
+        # S3_ENABLED=0 to run a pure local-storage Funnel.
+        if os.environ.get("S3_ENABLED", "1") == "1":
+            config += f"""
 AmazonS3:
     Disabled: true
 
@@ -647,346 +830,103 @@ GenericS3:
       Key: \"{args.s2_user}\"
       Secret: \"{args.s2_pass}\"
 """
-    paths = funnel_paths(args)
-    config_path = paths["root"] / "config.yaml"
-    config_path.write_text(config, encoding="utf-8")
-    return config_path
-    
+        config_path = paths["root"] / "config.yaml"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(config, encoding="utf-8")
+        return config_path
 
-def funnel_start(args: argparse.Namespace, watch: bool = False) -> int:
-    """Start Funnel.
+    def environment(self, args: argparse.Namespace, paths: Dict[str, Path]) -> Dict[str, str]:
+        env = os.environ.copy()
+        env["FUNNEL_ROOT"] = str(paths["root"])
+        return env
 
-    ``watch=False`` (``funnel launch``) spawns a detached, PID-tracked server
-    and returns once its port is ready. ``watch=True`` (``funnel run``) runs the
-    server in the foreground with inherited I/O, waits until the port is ready,
-    then blocks until Funnel exits, returning its exit code.
-    """
-    paths = funnel_paths(args)
-    binary = funnel_ensure_binary(args)
-    funnel_config_path = funnel_genconfig(args)
-    argv = [str(binary), "server", "run", "--config", str(funnel_config_path)]
-    env = funnel_environment(args, paths)
+    def run_argv(self, args: argparse.Namespace, paths: Dict[str, Path]) -> List[str]:
+        return [str(paths["binary"]), "server", "run", "--config", str(self.paths(args)["root"] / "config.yaml")]
 
-    if not watch:
-        paths["workdir"].mkdir(parents=True, exist_ok=True)
-        with paths["log"].open("wb") as log:
-            process = subprocess.Popen(
-                argv,
-                cwd=str(REPO_ROOT),
-                env=env,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        paths["pid"].write_text(f"{process.pid}\n", encoding="utf-8")
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            if port_open(args.funnel_port):
-                print(f"Funnel started (pid {process.pid}) on 127.0.0.1:{args.funnel_port}")
-                return 0
-            if process.poll() is not None:
-                break
-            time.sleep(0.5)
-        paths["pid"].unlink(missing_ok=True)
-        tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-2000:]
-        raise RuntimeError(f"Funnel did not start on :{args.funnel_port} (full log: {paths['log']})\n{tail}")
+    def version_note(self) -> str:
+        return "funnel does not expose a version"
 
-    # Foreground: inherited stdout/stderr, then wait for readiness before blocking.
-    process = subprocess.Popen(argv, cwd=str(REPO_ROOT), env=env)
-    deadline = time.time() + 30
-    while time.time() < deadline:
-        if port_open(args.funnel_port):
-            break
-        if process.poll() is not None:
-            break
-        time.sleep(0.5)
-    if not port_open(args.funnel_port):
-        rc = process.wait()
-        raise RuntimeError(f"Funnel did not start on :{args.funnel_port} (exit code {rc})")
-    return process.wait()
 
-def funnel_environment(args: argparse.Namespace, paths: Dict[str, Path]) -> Dict[str, str]:
-    env = os.environ.copy()
-    env["FUNNEL_ROOT"] = str(paths["root"])
-    return env
+class TurbineRunner(ProcessRunner):
+    """Turbine WES server (built from this repository's Go module)."""
 
-def funnel_ensure_binary(args: argparse.Namespace) -> Path:
-    """Ensure a Funnel binary exists at ``paths['binary']``.
+    name = "Turbine"
+    service = "Turbine WES API"
 
-    Fetches the signed release tarball by default; builds from source when
-    ``funnel_fetch == 'build'`` (the FUNNEL_GET knob). An existing executable
-    binary is always reused.
-    """
-    paths = funnel_paths(args)
-    binary = paths["binary"]
-    if binary.is_file() and os.access(binary, os.X_OK):
-        return binary
-    if str(args.funnel_fetch).lower() in ("build", "source"):
-        if shutil.which("go") is None or shutil.which("git") is None:
-            raise RuntimeError("building Funnel from source requires both go and git")
-        source = paths["source"]
-        if not (source / ".git").is_dir():
-            if source.exists():
-                shutil.rmtree(source)
-            source.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["git", "clone", "--quiet", "--depth", "1", "--branch", args.funnel_commit, args.funnel_repo, str(source)], check=True)
+    def port(self, args: argparse.Namespace) -> int:
+        return int(args.turbine_port)
+
+    def paths(self, args: argparse.Namespace) -> Dict[str, Path]:
+        workdir = Path(args.turbine_workdir).resolve()
+        return {
+            "workdir": workdir,
+            "binary": ensure_repo_relative(args.turbine),
+            "config": workdir / "turbine.config.yaml",
+            "pid": workdir / "turbine.pid",
+            "log": workdir / "turbine.log",
+        }
+
+    def ensure_binary(self, args: argparse.Namespace) -> Path:
+        """Always rebuild from this repository's Go module (CGO_ENABLED=1 — Fiber).
+
+        This is a development test harness, so a stale binary is never reused —
+        the current source is rebuilt on every launch/run/ensure.
+        """
+        binary = ensure_repo_relative(args.turbine)
+        if shutil.which("go") is None:
+            raise RuntimeError("'go' is unavailable to build the Turbine binary. Run: make build")
         binary.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["go", "build", "-buildvcs=false", "-o", str(binary), "."], cwd=str(source), check=True)
-        print(f"built Funnel {args.funnel_commit} -> {binary}")
+        env = dict(os.environ)
+        env["CGO_ENABLED"] = "1"
+        subprocess.run(["go", "build", "-buildvcs=false", "-o", str(binary), "."], cwd=str(REPO_ROOT), env=env, check=True)
+        print(f"built Turbine -> {binary}")
         return binary
-    funnel_fetch_binary(args, binary)
-    return binary
 
-def funnel_stop(args: argparse.Namespace) -> int:
-    paths = funnel_paths(args)
-    pid = funnel_running(paths)
-    if pid is None:
-        paths["pid"].unlink(missing_ok=True)
-        print("Funnel is not running")
-        return 0
-    os.kill(pid, signal.SIGTERM)
-    deadline = time.time() + 10
-    while time.time() < deadline and funnel_running(paths) is not None:
-        time.sleep(0.2)
-    if funnel_running(paths) is not None:
-        os.kill(pid, signal.SIGKILL)
-    paths["pid"].unlink(missing_ok=True)
-    print(f"Funnel stopped (pid {pid})")
-    return 0
+    def generate_config(self, args: argparse.Namespace, paths: Dict[str, Path]) -> Optional[Path]:
+        # The endpoints may not be up yet for a standalone launch — that only
+        # matters at dispatch time, not for the server to start.
+        write_turbine_config(paths["config"], args, args.runner_s3_endpoint)
+        return paths["config"]
 
-def funnel_running(paths: Dict[str, Path]) -> int | None:
-    if not paths["pid"].exists():
-        return None
-    pid = int(paths["pid"].read_text(encoding="utf-8").strip())
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return None
-    return pid
+    def run_argv(self, args: argparse.Namespace, paths: Dict[str, Path]) -> List[str]:
+        return [str(paths["binary"]), "serve", "--config", str(paths["config"])]
+
+    def version_note(self) -> str:
+        return "turbine does not expose a version"
 
 
-def cmd_s2(args: argparse.Namespace) -> int:
-    paths = s2_paths(args)
-    if args.action == "ensure":
-        print(s2_ensure_binary(args))
-        return 0
-    if args.action == "launch":
-        return s2_start(args)
-    if args.action == "run":
-        binary = s2_ensure_binary(args)
-        paths["root"].mkdir(parents=True, exist_ok=True)
-        return subprocess.run(
-            [str(binary), "-listen", f":{args.s2_port}"],
-            cwd=str(REPO_ROOT),
-            env=s2_environment(args, paths),
-        ).returncode
-    if args.action == "stop":
-        return s2_stop(args)
-    if args.action == "status":
-        if not port_open(args.s2_port):
-            print(f"S2 S3 API is not running on 127.0.0.1:{args.s2_port}")
-            return 1
-        pid = s2_running(paths)
-        suffix = f" (managed pid {pid})" if pid is not None else ""
-        print(f"S2 S3 API is up on 127.0.0.1:{args.s2_port}{suffix}")
-        return 0
-    if args.action == "version":
-        binary = s2_ensure_binary(args)
-        result = subprocess.run([str(binary), "version"], capture_output=True, text=True)
-        if result.returncode != 0:
-            result = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
-        print(result.stdout.strip() or result.stderr.strip() or "s2-server does not expose a version")
-        return 0
-    raise RuntimeError(f"Unknown action: {args.action}")
+# Registry of the three managed services, keyed by their subcommand name.
+RUNNERS: Dict[str, ProcessRunner] = {
+    "s2": S2Runner(),
+    "funnel": FunnelRunner(),
+    "turbine": TurbineRunner(),
+}
 
-def cmd_funnel(args: argparse.Namespace) -> int:
-    paths = funnel_paths(args)
-    if args.action == "ensure":
-        print(funnel_ensure_binary(args))
-        return 0
-    if args.action == "launch":
-        return funnel_start(args, watch=False)
-    if args.action == "run":
-        return funnel_start(args, watch=True)
-    if args.action == "stop":
-        return funnel_stop(args)
-    if args.action == "status":
-        if not port_open(args.funnel_port):
-            print(f"Funnel API is not running on 127.0.0.1:{args.funnel_port}")
-            return 1
-        pid = funnel_running(paths)
-        suffix = f" (managed pid {pid})" if pid is not None else ""
-        print(f"Funnel API is up on 127.0.0.1:{args.funnel_port}{suffix}")
-        return 0
-    if args.action == "version":
-        binary = funnel_ensure_binary(args)
-        result = subprocess.run([str(binary), "version"], capture_output=True, text=True)
-        if result.returncode != 0:
-            result = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
-        print(result.stdout.strip() or result.stderr.strip() or "funnel does not expose a version")
-        return 0
-    if args.action == "clean":
-        funnel_stop(args)
-        workdir = paths["workdir"]
-        print(f"removing Funnel working directory: {workdir}")
-        shutil.rmtree(workdir, ignore_errors=True)
-        return 0
-    raise RuntimeError(f"Unknown action: {args.action}")
+
+def cmd_service(args: argparse.Namespace) -> int:
+    """Dispatch the ``s2``/``funnel``/``turbine`` subcommand to its runner."""
+    return RUNNERS[args.command].handle_action(args)
+
+
+def s2_paths(args: argparse.Namespace) -> Dict[str, Path]:
+    """Return the S2 path layout (delegates to :class:`S2Runner`)."""
+    return RUNNERS["s2"].paths(args)
+
+
+def funnel_paths(args: argparse.Namespace) -> Dict[str, Path]:
+    """Return the Funnel path layout (delegates to :class:`FunnelRunner`)."""
+    return RUNNERS["funnel"].paths(args)
 
 
 def turbine_paths(args: argparse.Namespace) -> Dict[str, Path]:
-    workdir = Path(args.turbine_workdir).resolve()
-    return {
-        "workdir": workdir,
-        "binary": ensure_repo_relative(args.turbine),
-        "config": workdir / "turbine.config.yaml",
-        "pid": workdir / "turbine.pid",
-        "log": workdir / "turbine.log",
-    }
-
-
-def turbine_running(paths: Dict[str, Path]) -> Optional[int]:
-    try:
-        pid = int(paths["pid"].read_text(encoding="utf-8").strip())
-        os.kill(pid, 0)
-        return pid
-    except (FileNotFoundError, ValueError, ProcessLookupError, PermissionError):
-        return None
-
-
-def turbine_ensure_binary(args: argparse.Namespace) -> Path:
-    """Resolve the Turbine binary, building it from source if it is missing.
-
-    Unlike S2/Funnel there is no release tarball to fetch: Turbine is this
-    repository's Go module, so a missing binary is built with ``go build``
-    (``CGO_ENABLED=1`` — required for Fiber).
-    """
-    binary = ensure_repo_relative(args.turbine)
-    if binary.is_file() and os.access(binary, os.X_OK):
-        return binary
-    if shutil.which("go") is None:
-        raise RuntimeError(f"Turbine binary not found at {binary} and 'go' is unavailable to build it. Run: make build")
-    binary.parent.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
-    env["CGO_ENABLED"] = "1"
-    subprocess.run(["go", "build", "-buildvcs=false", "-o", str(binary), "."], cwd=str(REPO_ROOT), env=env, check=True)
-    print(f"built Turbine -> {binary}")
-    return binary
-
-
-def turbine_start(args: argparse.Namespace, watch: bool = False) -> int:
-    """Start the Turbine WES server.
-
-    ``watch=False`` (``turbine launch``) spawns a detached, PID-tracked server
-    and returns once its port is ready. ``watch=True`` (``turbine run``) runs
-    the server in the foreground with inherited I/O, waits until the port is
-    ready, then blocks until Turbine exits, returning its exit code.
-    """
-    paths = turbine_paths(args)
-    binary = turbine_ensure_binary(args)
-    # Generate the WES config the server loads (engines + optional S3/TES).
-    # The endpoints may not be up yet for a standalone launch — that only
-    # matters at dispatch time, not for the server to start.
-    paths["workdir"].mkdir(parents=True, exist_ok=True)
-    write_turbine_config(paths["config"], args, args.runner_s3_endpoint)
-    argv = [str(binary), "serve", "--config", str(paths["config"])]
-    env = dict(os.environ)
-
-    if not watch:
-        with paths["log"].open("wb") as log:
-            process = subprocess.Popen(
-                argv,
-                cwd=str(REPO_ROOT),
-                env=env,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
-        paths["pid"].write_text(f"{process.pid}\n", encoding="utf-8")
-        deadline = time.time() + 30
-        while time.time() < deadline:
-            if port_open(args.turbine_port):
-                print(f"Turbine started (pid {process.pid}) on 127.0.0.1:{args.turbine_port}")
-                return 0
-            if process.poll() is not None:
-                break
-            time.sleep(0.5)
-        paths["pid"].unlink(missing_ok=True)
-        tail = paths["log"].read_text(encoding="utf-8", errors="replace")[-2000:]
-        raise RuntimeError(f"Turbine did not start on :{args.turbine_port} (full log: {paths['log']})\n{tail}")
-
-    # Foreground: inherited stdout/stderr, then wait for readiness before blocking.
-    process = subprocess.Popen(argv, cwd=str(REPO_ROOT), env=env)
-    deadline = time.time() + 30
-    while time.time() < deadline:
-        if port_open(args.turbine_port):
-            break
-        if process.poll() is not None:
-            break
-        time.sleep(0.5)
-    if not port_open(args.turbine_port):
-        rc = process.wait()
-        raise RuntimeError(f"Turbine did not start on :{args.turbine_port} (exit code {rc})")
-    return process.wait()
-
-
-def turbine_stop(args: argparse.Namespace) -> int:
-    paths = turbine_paths(args)
-    pid = turbine_running(paths)
-    if pid is None:
-        paths["pid"].unlink(missing_ok=True)
-        print("Turbine is not running")
-        return 0
-    os.kill(pid, signal.SIGTERM)
-    deadline = time.time() + 10
-    while time.time() < deadline and turbine_running(paths) is not None:
-        time.sleep(0.2)
-    if turbine_running(paths) is not None:
-        os.kill(pid, signal.SIGKILL)
-    paths["pid"].unlink(missing_ok=True)
-    print(f"Turbine stopped (pid {pid})")
-    return 0
-
-
-def cmd_turbine(args: argparse.Namespace) -> int:
-    paths = turbine_paths(args)
-    if args.action == "ensure":
-        print(turbine_ensure_binary(args))
-        return 0
-    if args.action == "launch":
-        return turbine_start(args, watch=False)
-    if args.action == "run":
-        return turbine_start(args, watch=True)
-    if args.action == "stop":
-        return turbine_stop(args)
-    if args.action == "status":
-        if not port_open(args.turbine_port):
-            print(f"Turbine WES API is not running on 127.0.0.1:{args.turbine_port}")
-            return 1
-        pid = turbine_running(paths)
-        suffix = f" (managed pid {pid})" if pid is not None else ""
-        print(f"Turbine WES API is up on 127.0.0.1:{args.turbine_port}{suffix}")
-        return 0
-    if args.action == "version":
-        binary = turbine_ensure_binary(args)
-        result = subprocess.run([str(binary), "version"], capture_output=True, text=True)
-        if result.returncode != 0:
-            result = subprocess.run([str(binary), "--version"], capture_output=True, text=True)
-        print((result.stdout or "").strip() or (result.stderr or "").strip() or "turbine does not expose a version")
-        return 0
-    if args.action == "clean":
-        turbine_stop(args)
-        workdir = paths["workdir"]
-        print(f"removing Turbine working directory: {workdir}")
-        shutil.rmtree(workdir, ignore_errors=True)
-        return 0
-    raise RuntimeError(f"Unknown action: {args.action}")
+    """Return the Turbine path layout (delegates to :class:`TurbineRunner`)."""
+    return RUNNERS["turbine"].paths(args)
 
 
 def preflight_core(args: argparse.Namespace) -> None:
     s2_bin = s2_paths(args)["binary"]
     funnel_bin = funnel_paths(args)["binary"]
-    turbine_bin = ensure_repo_relative(args.turbine)
+    turbine_bin = RUNNERS["turbine"].paths(args)["binary"]
 
     if not s2_bin.exists():
         raise FileNotFoundError("S2 binary is missing. Run: python3 test/test-runner.py s2 ensure")
@@ -1444,7 +1384,7 @@ def _pid_alive(pid: int) -> bool:
 
 def cmd_launch(args: argparse.Namespace) -> int:
     if args.target == "s2":
-        return s2_start(args)
+        return RUNNERS["s2"].launch(args)
     workdir = Path(args.workdir).resolve()
     workdir.mkdir(parents=True, exist_ok=True)
 
@@ -1532,9 +1472,9 @@ COMMANDS = {
     "test": cmd_test,
     "launch": cmd_launch,
     "stop": cmd_stop,
-    "s2": cmd_s2,
-    "funnel": cmd_funnel,
-    "turbine": cmd_turbine,
+    "s2": cmd_service,
+    "funnel": cmd_service,
+    "turbine": cmd_service,
     "submit": cmd_submit,
 }
 
