@@ -4,7 +4,7 @@
 > Skeleton for a **proxy** runner that forwards runs to a
 > [Cromwell](https://cromwell.readthedocs.io/) API, rather than dispatching
 > steps to a local TES/Funnel backend. See
-> [runners/nextflow/README.md](../nextflow/README.md) for the sibling runner
+> [runner_images/nextflow/README.md](../nextflow/README.md) for the sibling runner
 > model, and note the difference below.
 
 ## Intent
@@ -17,7 +17,7 @@ maps Cromwell's job status back onto the WES run model.
 Expected folder layout once implemented:
 
 ```
-runners/cromwell/
+runner_images/cromwell/
   Dockerfile
   entrypoint.sh
   README.md

@@ -22,7 +22,7 @@ via a [Funnel (TES)](https://github.com/calypr/funnel) backend.
 | `runner/` | The `Runner` interface (`interface.go`), `nextflow.go` and `sprocket.go` (working runners), `status.go` (TES→WES map), + 3 stubs. |
 | `dbi/` | `Database` interface (`interface.go`) + in-memory impl (`memory.go`) — the persistence seam. |
 | `internal/tesclient` | Hand-rolled minimal GA4GH TES client (intentionally **not** generated). |
-| `runners/` | Runner **images** (Dockerfile + entrypoint + README). `echo`/`nextflow`/`sprocket` complete; others README-only stubs. |
+| `runner_images/` | Runner **images** (Dockerfile + entrypoint + README). `echo`/`nextflow`/`sprocket` complete; others README-only stubs. |
 | `apigen/` | **Generated** OpenAPI bindings — committed, **do not hand-edit.** |
 
 ## Run it
@@ -76,20 +76,20 @@ to build or run Turbine itself (generated bindings are committed).
 - **Server / dispatch:** `server/wes_server.go` (handlers) +
   `server/watcher.go` (submit/poll loop).
 - **Persistence seam:** `dbi/interface.go` + `dbi/memory.go`.
-- **New runner image:** copy the `runners/nextflow/` template
+- **New runner image:** copy the `runner_images/nextflow/` template
   (`Dockerfile`, `entrypoint.sh`, `tes.config.tpl`, `test/`, README) — see
   `DEVELOP.md §2` "Building a new runner". `test/test-runner.py` is the local
-  Nextflow integration harness. `runners/echo/` is the trivial reference executor.
+  Nextflow integration harness. `runner_images/echo/` is the trivial reference executor.
 
 ## Still to build (per `DEVELOP.md §2`, updated to match the code)
 
 1. **Validate Sprocket's S3 endpoint integration** — the runner points Sprocket
    at non-AWS S3 via `AWS_ENDPOINT_URL`, but that was **not** verified against
    Sprocket's real S3 client (open risk in `notes/handoff.md` P1). Stand up S2 +
-   Funnel, run `runners/sprocket/test/hello_world.wdl` end-to-end; if
+   Funnel, run `runner_images/sprocket/test/hello_world.wdl` end-to-end; if
    `AWS_ENDPOINT_URL` is ignored, render the endpoint into `sprocket.toml`.
 2. **Implement the 3 stub runners** — engine: `snakemake`;
-   proxy: `cromwell`, `galaxy`. Each `runners/<engine>/README.md` documents its
+   proxy: `cromwell`, `galaxy`. Each `runner_images/<engine>/README.md` documents its
    environment contract and the `tesTask` Turbine must emit.
 3. **Drive runners from config** (`image`/`server`/`version`/`TesServer`) in
    `server/runner_setup.go` (including a `proxy` branch, which is still missing).

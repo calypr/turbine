@@ -382,8 +382,8 @@ def parse_args() -> argparse.Namespace:
         }.get(engine, DEFAULTS["runner_image"])
     if values.get("workflow_file") is None:
         values["workflow_file"] = {
-            "sprocket": "runners/sprocket/test/hello_world.wdl",
-        }.get(engine, "runners/nextflow/test/main.nf")
+            "sprocket": "runner_images/sprocket/test/hello_world.wdl",
+        }.get(engine, "runner_images/nextflow/test/main.nf")
 
     # --keep is a flag, so a missing flag must not wipe a `keep` from the file.
     keep = getattr(args, "keep", None)
@@ -994,8 +994,8 @@ def write_turbine_config(path: Path, args: argparse.Namespace) -> None:
             "access_key": args.s2_user,
             "secret_key": args.s2_pass,
             "region": args.s3_region,
-            "endpoint": NETWORK['s2_host'] + ":" + str(args.s2_port),
-            "runner_endpoint": NETWORK["s2_runner_host"] + ":" + str(args.s2_port),
+            "endpoint": f"http://{NETWORK['s2_host']}:{args.s2_port}",
+            "runner_endpoint": f"http://{NETWORK['s2_runner_host']}:{args.s2_port}",
             "output_bucket": args.bucket,
         },
         "engines": engine_configs,
@@ -1238,9 +1238,9 @@ def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
 def submit_workflow(args: argparse.Namespace) -> None:
     engine = getattr(args, "engine", None) or "nextflow"
     if engine == "sprocket":
-        info("uploading workflow runners/sprocket/test/hello_world.wdl -> pipeline/hello_world.wdl")
+        info("uploading workflow runner_images/sprocket/test/hello_world.wdl -> pipeline/hello_world.wdl")
         workflow_url = upload_file(
-            ensure_repo_relative("runners/sprocket/test/hello_world.wdl"),
+            ensure_repo_relative("runner_images/sprocket/test/hello_world.wdl"),
             "pipeline/hello_world.wdl", args)
         input_url = ""
     elif engine == "nextflow":
@@ -1310,9 +1310,9 @@ def cmd_test(args: argparse.Namespace) -> int:
 
         engine = getattr(args, "engine", None) or "nextflow"
         if engine == "sprocket":
-            info("uploading workflow runners/sprocket/test/hello_world.wdl -> pipeline/hello_world.wdl")
+            info("uploading workflow runner_images/sprocket/test/hello_world.wdl -> pipeline/hello_world.wdl")
             workflow_url = upload_file(
-                ensure_repo_relative("runners/sprocket/test/hello_world.wdl"),
+                ensure_repo_relative("runner_images/sprocket/test/hello_world.wdl"),
                 "pipeline/hello_world.wdl", args)
             input_url = ""
         else:

@@ -106,7 +106,7 @@ Turbine runs third-party workflow engines by delegating them to a
 single top-level TES task whose executor is a **runner image**, and that image
 runs the actual engine, dispatching each step back through TES.
 
-The first runner is **Nextflow** ([`runners/nextflow/`](runners/nextflow/README.md)),
+The first runner is **Nextflow** ([`runner_images/nextflow/`](runner_images/nextflow/README.md)),
 which runs a pipeline through the GA4GH TES executor via the `nf-ga4gh` plugin.
 
 ```bash
@@ -115,7 +115,7 @@ make runner-nextflow-local      # end-to-end test: local Funnel + smoke pipeline
 make runner-nextflow-clean      # remove image, test workspace, and test containers
 ```
 
-The **echo** runner ([`runners/echo/`](runners/echo/README.md)) is a trivial,
+The **echo** runner ([`runner_images/echo/`](runner_images/echo/README.md)) is a trivial,
 dependency-free runner for client and API testing: it does not run an engine or
 talk to a TES backend — it just echoes back the inputs it was handed to its
 output directory and exits. It is the reference "no-op executor" for exercising
@@ -127,7 +127,7 @@ make runner-echo-local           # run + assert the echoed inputs (direct docker
 make runner-echo-clean           # remove image and test workspace
 ```
 
-Each runner lives under `runners/<engine>/` with its own Dockerfile, entrypoint,
+Each runner lives under `runner_images/<engine>/` with its own Dockerfile, entrypoint,
 and README describing its environment contract and the `tesTask` JSON Turbine
 must emit to launch it.
 

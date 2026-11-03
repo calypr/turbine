@@ -10,7 +10,7 @@ package runner
 //
 // This mirrors runner/nextflow.go: the differences are the executor image
 // entrypoint, the container scratch path, and the SPROCKET_* env contract the
-// entrypoint (runners/sprocket/entrypoint.sh) consumes.
+// entrypoint (runner_images/sprocket/entrypoint.sh) consumes.
 
 import (
 	"context"
@@ -71,7 +71,7 @@ type SprocketRunner struct {
 // endpoint (config.TesServer), and the shared S3 config. The runner submits its
 // workflow task to that Funnel/TES server; s3 optionally seeds SPROCKET_S3_*
 // env the executor uses to configure Sprocket's own S3 storage (see the
-// entrypoint contract in runners/sprocket/entrypoint.sh).
+// entrypoint contract in runner_images/sprocket/entrypoint.sh).
 func NewSprocketRunner(conf config.SprocketConfig, tes config.TesConfig, s3 config.S3Config) *SprocketRunner {
 	return &SprocketRunner{
 		VersionString:     "latest",
@@ -126,7 +126,7 @@ func (r *SprocketRunner) Status(backendID string) (wes.State, error) {
 
 // buildTask assembles the top-level TES task whose single executor is the
 // Sprocket manager. It mirrors the env contract in
-// runners/sprocket/entrypoint.sh and adds the TES I/O declarations (Inputs/
+// runner_images/sprocket/entrypoint.sh and adds the TES I/O declarations (Inputs/
 // Outputs) that Funnel uses to materialize the s3:// workflow and copy out
 // s3:// results — identical in shape to the Nextflow runner's buildTask.
 //
@@ -210,6 +210,7 @@ func (r *SprocketRunner) buildTask(task wes.RunRequest) tesclient.Task {
 			env["WORKFLOW_PARAMS"] = string(b)
 		}
 	}
+	env["DEBUG"] = "true"
 
 	// Task-level TES I/O declarations (task-level, not per-executor, per GA4GH
 	// TES v1.2). Funnel's FileMapper requires every declared input/output path

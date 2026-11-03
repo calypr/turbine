@@ -72,7 +72,7 @@ type NextflowRunner struct {
 // endpoint (config.TesServer), and the shared S3 config. The runner submits its
 // workflow task to that Funnel/TES server; s3 optionally seeds NXF_S3_* env the
 // executor uses to pull s3:// workflows and inputs (see the entrypoint contract
-// in runners/nextflow/entrypoint.sh).
+// in runner_images/nextflow/entrypoint.sh).
 func NewNextflowRunner(conf config.NextflowConfig, tes config.TesConfig, s3 config.S3Config) *NextflowRunner {
 	return &NextflowRunner{
 		VersionString: "latest",
@@ -125,7 +125,7 @@ func (r *NextflowRunner) Status(backendID string) (wes.State, error) {
 }
 
 // buildTask assembles the top-level TES task whose single executor is the
-// Nextflow manager. It mirrors the env contract in runners/nextflow/entrypoint.sh
+// Nextflow manager. It mirrors the env contract in runner_images/nextflow/entrypoint.sh
 // and adds the v3 TES I/O declarations (Inputs/Outputs) that Funnel uses to
 // materialize the s3:// workflow and copy out s3:// results.
 //

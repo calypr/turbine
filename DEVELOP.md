@@ -35,7 +35,7 @@ config-driven wiring, and a Postgres backend (see
 
 Examples of how various workflow engines can be configured to use TES can be found under
 https://github.com/vsmalladi/tes_examples These can provide material for the development of 
-the workflow runner containers. A submodule link to this repo can be found under `runners/tes_examples`
+the workflow runner containers. A submodule link to this repo can be found under `runner_images/tes_examples`
 
 ---
 
@@ -86,7 +86,7 @@ flowchart LR
 | `config/base.go`, `default_config.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. |
 | `apigen/` | **Generated** OpenAPI bindings (`server/wes/wes.gen.go`, `client/wes/wes.gen.go`) + codegen configs. **Committed and tracked — do not hand-edit or gitignore.** |
 | `internal/wesclient` | Thin wrapper over the generated client (`NewClient`, `APIPath = /ga4gh/wes/v1`) so the CLI subcommands don't import `cmd`. |
-| `runners/` | Runner **images** (Dockerfile + entrypoint + README). `echo`, `nextflow`, and `sprocket` are complete; `snakemake`, `cromwell`, `galaxy` are README-only stubs. |
+| `runner_images/` | Runner **images** (Dockerfile + entrypoint + README). `echo`, `nextflow`, and `sprocket` are complete; `snakemake`, `cromwell`, `galaxy` are README-only stubs. |
 | `test/` | The funnel/s2 test harness (see [§3](#3-setup-and-testing-with-the-funnels2-framework)). |
 | `ga4gh/workflow-execution-service-schemas/` | GA4GH schemas git submodule — the OpenAPI spec source of truth for codegen. |
 
@@ -164,7 +164,7 @@ source so a contributor can start immediately.
 | 2 | **Implement `Runner.RunTask`** — replace the stubs | **PARTIAL** | `runner/nextflow.go` and `runner/sprocket.go` are fully implemented (build a top-level TES task, `Status` via `GetTask` + `MapTESStatus`). `galaxy` / `cromwell` / `snakemake` return `"not implemented"` errors. |
 | 3 | **Multi-engine routing** — pick the right runner per run | **DONE** | `WESServer.engineFor` / `Watcher.engineFor` resolve the requested engine (or the sole configured one); `RunWorkflow` records the chosen `EngineName` on the run. |
 | 4 | **Honor config in runners** — use `image`/`server`/`version`/`TesServer` | **PARTIAL** | Nextflow consumes `image` + `TesServer` + `version`. The four stubs ignore their `server`/`image`; `SetupRunners` has **no `Proxy` branch**, and `runner_setup.go` still sets versions with a `switch r.(type)` instead of `Runner.SetVersion`. |
-| 5 | **New runners** — Snakemake (engine); Cromwell, Galaxy (proxy) | **PARTIAL** | `runners/sprocket/` is complete (Dockerfile, POSIX-sh entrypoint, test WDL, README). `runners/{snakemake,cromwell,galaxy}/` are still README-only stubs. |
+| 5 | **New runners** — Snakemake (engine); Cromwell, Galaxy (proxy) | **PARTIAL** | `runner_images/sprocket/` is complete (Dockerfile, POSIX-sh entrypoint, test WDL, README). `runner_images/{snakemake,cromwell,galaxy}/` are still README-only stubs. |
 | 6 | **Database interface** — abstract storage for requests + job history | **DONE** | `dbi/interface.go` defines `Database`; `dbi/memory.go` is the working in-memory impl; `StartDatabase` + the `cmd/server` fallback wire it in. |
 | 7 | **Postgres backend** — implement that interface | **NOT STARTED** | `config.PostgresConfig{DSN}` is defined but unused: `StartDatabase` returns `nil` (→ memory) for everything except `memory`. Implement `Database` over Postgres. |
 | 8 | **Hygiene / loose ends** | **PARTIAL** | `Makefile` references non-existent `tests/endpoints` (`test-unit` exclusion) and `scripts/run_coverage.sh` (`coverage*` targets); `internal/version` LDFLAGS target isn't in-tree (harmless no-op). |
@@ -182,7 +182,7 @@ up **#8** opportunistically.
 
 ### Building a new runner (from the `nextflow` template)
 
-`runners/nextflow/` is the canonical "complete runner." Replicate this set:
+`runner_images/nextflow/` is the canonical "complete runner." Replicate this set:
 
 1. **`Dockerfile`** — multi-arg base (`BASE_IMAGE`, engine version); bake the engine's
    TES plugin **at build time** (so no network at runtime); make work dirs

@@ -4,7 +4,7 @@
 > Skeleton for a **proxy** runner that forwards runs to a
 > [Galaxy](https://galaxyproject.org/) API, rather than dispatching steps to a
 > local TES/Funnel backend. See
-> [runners/nextflow/README.md](../nextflow/README.md) for the sibling runner
+> [runner_images/nextflow/README.md](../nextflow/README.md) for the sibling runner
 > model, and note the difference below.
 
 ## Intent
@@ -18,7 +18,7 @@ onto the WES run model.
 Expected folder layout once implemented:
 
 ```
-runners/galaxy/
+runner_images/galaxy/
   Dockerfile
   entrypoint.sh
   README.md

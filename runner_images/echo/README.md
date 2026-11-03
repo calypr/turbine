@@ -36,7 +36,7 @@ Turbine ── single TES task (this image) ────────────
 ```bash
 make runner-echo
 # equivalent:
-#   docker build -t quay.io/calypr/turbine-echo:local runners/echo
+#   docker build -t quay.io/calypr/turbine-echo:local runner_images/echo
 ```
 
 Build args:

@@ -10,7 +10,7 @@
 # server). Sprocket's engine-level inputs/outputs and cloud storage are wired
 # to the S3 bucket/prefix Turbine computes for the run.
 #
-# See runners/sprocket/README.md for the full environment contract.
+# See runner_images/sprocket/README.md for the full environment contract.
 
 ARG BASE_IMAGE=ghcr.io/stjude-rust-labs/sprocket
 ARG SPROCKET_VERSION=v0.31.0

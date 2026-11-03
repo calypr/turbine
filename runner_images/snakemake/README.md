@@ -3,7 +3,7 @@
 > **Status: stub — not yet implemented.**
 > Skeleton for a [Snakemake](https://snakemake.readthedocs.io/) workflow runner
 > following the [Nextflow runner](../nextflow/) contract. See
-> [runners/nextflow/README.md](../nextflow/README.md) for the reference env
+> [runner_images/nextflow/README.md](../nextflow/README.md) for the reference env
 > contract and `tesTask` example.
 
 ## Intent
@@ -16,7 +16,7 @@ role that `nf-ga4gh` plays for Nextflow).
 Expected folder layout once implemented:
 
 ```
-runners/snakemake/
+runner_images/snakemake/
   Dockerfile
   entrypoint.sh
   tes.config.tpl

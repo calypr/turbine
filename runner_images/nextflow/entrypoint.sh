@@ -12,7 +12,7 @@
 #   s3:// pipeline + its input files into WORKFLOW_URL (a local dir) BEFORE this
 #   starts, and uploads the NXF_OUT directory (where the pipeline's publishDir
 #   lands its artifacts) back to S3 after `nextflow run` finishes. See
-#   runners/nextflow/test/main.nf for the publishDir wiring and
+#   runner_images/nextflow/test/main.nf for the publishDir wiring and
 #   runner/nextflow.go (buildTask) for the TES task I/O declarations.
 #
 #   The NXF_S3_* variables are still honored (Nextflow's S3 provider may use

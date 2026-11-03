@@ -37,7 +37,7 @@ make runner-nextflow
 #   docker build \
 #     --build-arg BASE_IMAGE=nextflow/nextflow \
 #     --build-arg NEXTFLOW_VERSION=25.10.0 \
-#     -t quay.io/calypr/turbine-nextflow:local runners/nextflow
+#     -t quay.io/calypr/turbine-nextflow:local runner_images/nextflow
 ```
 
 Build args:

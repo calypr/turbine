@@ -9,7 +9,7 @@
 # The script is written in portable POSIX sh so it runs on the alpine-based
 # Sprocket image without any extra runtime dependencies (no bash, no python).
 #
-# Environment contract (see runners/sprocket/README.md):
+# Environment contract (see runner_images/sprocket/README.md):
 #   Required:
 #     TES_ENDPOINT         Base URL of the TES/Funnel server, e.g. http://funnel:8085
 #     WORKFLOW_URL         WDL workflow source — a cloud URL (s3://...), an

@@ -9,7 +9,7 @@
 # own TES task to the TES endpoint configured via the `TES_ENDPOINT` env var
 # (typically a Funnel server).
 #
-# See runners/nextflow/README.md for the full environment contract.
+# See runner_images/nextflow/README.md for the full environment contract.
 
 ARG BASE_IMAGE=nextflow/nextflow
 ARG NEXTFLOW_VERSION=25.10.0

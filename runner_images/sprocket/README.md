@@ -41,7 +41,7 @@ make runner-sprocket
 #   docker build \
 #     --build-arg BASE_IMAGE=ghcr.io/stjude-rust-labs/sprocket \
 #     --build-arg SPROCKET_VERSION=v0.31.0 \
-#     -t quay.io/calypr/turbine-sprocket:local runners/sprocket
+#     -t quay.io/calypr/turbine-sprocket:local runner_images/sprocket
 ```
 
 Build args:

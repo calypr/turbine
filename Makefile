@@ -321,9 +321,9 @@ build-plugins: build-local-auth-plugin build-gen3-auth-plugin
 #
 # The Nextflow runner image runs a Nextflow pipeline through the GA4GH TES
 # executor (nf-ga4gh plugin) against a TES endpoint (typically Funnel). See
-# runners/nextflow/README.md for the full environment contract.
+# runner_images/nextflow/README.md for the full environment contract.
 # =============================================================================
-RUNNER_NF_DIR ?= runners/nextflow
+RUNNER_NF_DIR ?= runner_images/nextflow
 RUNNER_NF_IMAGE ?= quay.io/calypr/turbine-nextflow
 RUNNER_NF_TAG ?= local
 RUNNER_NF_BASE ?= nextflow/nextflow
@@ -379,9 +379,9 @@ runner-nextflow-clean:
 # inputs it was handed (workflow type, engine, params, tags) to its output dir
 # and exits. It is the reference "no-op executor" for exercising the request
 # submission / status polling / output retrieval plumbing. See
-# runners/echo/README.md for the full environment contract.
+# runner_images/echo/README.md for the full environment contract.
 # =============================================================================
-RUNNER_ECHO_DIR ?= runners/echo
+RUNNER_ECHO_DIR ?= runner_images/echo
 RUNNER_ECHO_IMAGE ?= quay.io/calypr/turbine-echo
 RUNNER_ECHO_TAG ?= local
 RUNNER_ECHO_BASE ?= alpine:3.20
@@ -420,11 +420,11 @@ runner-echo-clean:
 #
 # A WDL 1.3 runner built FROM the official Sprocket image. It runs a workflow
 # (fetched by URL at runtime) through Sprocket's TES executor against a TES
-# endpoint (typically Funnel). See runners/sprocket/README.md for the full
+# endpoint (typically Funnel). See runner_images/sprocket/README.md for the full
 # environment contract. Unlike the Nextflow runner, Sprocket natively executes
 # every task step via its TES backend — no per-step plugin is required.
 # =============================================================================
-RUNNER_SPROCKET_DIR ?= runners/sprocket
+RUNNER_SPROCKET_DIR ?= runner_images/sprocket
 RUNNER_SPROCKET_IMAGE ?= quay.io/calypr/turbine-sprocket
 RUNNER_SPROCKET_TAG ?= local
 RUNNER_SPROCKET_BASE ?= ghcr.io/stjude-rust-labs/sprocket
@@ -453,155 +453,4 @@ runner-sprocket-clean:
 	rm -rf "$(RUNNER_TEST_WORKSPACE)"; \
 	echo "Cleaned runner image and test workspace"
 
-# =============================================================================
-# Funnel (native, non-docker)
-#
-# SHARED funnel launching framework, centralized in ./test so every workflow
-# runner can use it. Fetch or build a Funnel TES server and run it NATIVELY
-# (as a host process) so local testing of task deployment does not require
-# docker-in-docker. Funnel is a Go program (module github.com/ohsu-comp-bio/funnel);
-# its "local" compute driver still shells out to the host `docker` CLI to run
-# step containers, which is normal host docker — not di-d.
-#
-#   make funnel            # ensure a funnel binary is available (default: fetch)
-#   make funnel-fetch      # download a Funnel release binary
-#   make funnel-build      # build Funnel from source with Go
-#   make funnel-run        # start Funnel natively in the foreground (with local S3)
-#   make funnel-clean      # stop local S2 and remove the working directories
-#
-# Local S3 (S2) backend — Funnel is connected to a local S3-compatible server
-# (S2) by default so runners' `s3://` inputs/outputs work in local testing. Set
-# S3_ENABLED=0 to run a pure local-storage Funnel. S2 is built from mojatter/s2
-# mainline plus a local patch (test/s2-dirmarker-fix.patch, applied
-# automatically) for directory-marker key support — see repo memory.
-#   make s2                 # ensure an s2-server binary is available
-#   make s2-ensure          # build s2-server from source (or use S2_BUILD)
-#   make s2-run             # start s2-server in the foreground
-#   make s2-status          # report whether the S2 S3 API port is up
-#   make s2-clean           # stop a running instance and remove the working dir
-#
-# =============================================================================
-# Shared test tooling directory (centralized funnel launching framework).
-TEST_DIR ?= test
-FUNNEL_VERSION ?= v0.11.14
-FUNNEL_WORKDIR ?= $(PWD)/.funnel
-FUNNEL_BIN ?= $(FUNNEL_WORKDIR)/bin/funnel
-FUNNEL_GET ?= fetch
-FUNNEL_HOST ?= 127.0.0.1
-FUNNEL_HTTP_PORT ?= 8000
-FUNNEL_RPC_PORT ?= 9090
-FUNNEL_ALLOWED_DIRS ?= $(FUNNEL_WORKDIR)
-
-# --- local S3 (S2) backend ---
-S3_ENABLED ?= 1
-S2_WORKDIR ?= $(PWD)/.s2
-S2_BIN ?= $(S2_WORKDIR)/bin/s2-server
-S2_PORT ?= 9000
-S2_USER ?= s2user
-S2_PASSWORD ?= s2pass
-S2_BUCKET ?= funnel
-S2_ROOT ?= $(S2_WORKDIR)/data
-S2_REPO ?= https://github.com/mojatter/s2
-# Pinned to a mojatter/s2 mainline commit; test/s2-dirmarker-fix.patch is
-# applied on top automatically for directory-marker (trailing-slash S3 key)
-# support. Override S2_REPO / S2_COMMIT to build a different ref.
-S2_COMMIT ?= 1bc16db1bea752a0876659731a8f3cd65ddd1f02
-S2_SRC ?= $(S2_WORKDIR)/src
-S2_BUILD ?=
-S3_ENDPOINT_HOST ?= 127.0.0.1
-
-# The full Funnel/S3/S2 environment shared by the Python harness (test-runner.py)
-# so funnel ensure/run/stop and its S2 subprocess agree on where the local S3
-# backend lives.
-FUNNEL_ENV := S3_ENABLED="$(S3_ENABLED)" \
-	S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" \
-	S2_PORT="$(S2_PORT)" S2_USER="$(S2_USER)" S2_PASSWORD="$(S2_PASSWORD)" \
-	S2_BUCKET="$(S2_BUCKET)" S2_ROOT="$(S2_ROOT)" S2_REPO="$(S2_REPO)" \
-	S2_COMMIT="$(S2_COMMIT)" S2_SRC="$(S2_SRC)" S2_BUILD="$(S2_BUILD)" \
-	S3_ENDPOINT_HOST="$(S3_ENDPOINT_HOST)"
-
-.PHONY: funnel
-funnel:
-	@$(FUNNEL_ENV) \
-	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	FUNNEL_GET="$(FUNNEL_GET)" \
-	python3 "$(TEST_DIR)/test-runner.py" funnel ensure
-
-.PHONY: funnel-fetch
-funnel-fetch:
-	@$(FUNNEL_ENV) \
-	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	FUNNEL_COMMIT="$(FUNNEL_VERSION)" FUNNEL_GET="$(FUNNEL_GET)" \
-	python3 "$(TEST_DIR)/test-runner.py" funnel ensure
-
-.PHONY: funnel-build
-funnel-build:
-	@$(FUNNEL_ENV) \
-	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	FUNNEL_COMMIT="$(FUNNEL_VERSION)" FUNNEL_GET=build \
-	python3 "$(TEST_DIR)/test-runner.py" funnel ensure
-
-.PHONY: funnel-run
-funnel-run:
-	@$(FUNNEL_ENV) \
-	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	FUNNEL_HOST="$(FUNNEL_HOST)" FUNNEL_HTTP_PORT="$(FUNNEL_HTTP_PORT)" \
-	FUNNEL_RPC_PORT="$(FUNNEL_RPC_PORT)" \
-	python3 "$(TEST_DIR)/test-runner.py" funnel run
-
-.PHONY: funnel-version
-funnel-version:
-	@FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	python3 "$(TEST_DIR)/test-runner.py" funnel version
-
-.PHONY: funnel-clean
-funnel-clean:
-	@$(FUNNEL_ENV) \
-	FUNNEL_WORKDIR="$(FUNNEL_WORKDIR)" FUNNEL_BIN="$(FUNNEL_BIN)" \
-	python3 "$(TEST_DIR)/test-runner.py" funnel clean
-
-# =============================================================================
-# S2 — local S3-compatible server (standalone lifecycle)
-#
-# Managed by test/test-runner.py s2. Build from source at a pinned commit
-# (mojatter/s2 mainline plus a local directory-marker patch) or use S2_BUILD.
-# =============================================================================
-.PHONY: s2
-s2: s2-ensure
-
-.PHONY: s2-ensure
-s2-ensure:
-	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" S2_REPO="$(S2_REPO)" \
-	S2_COMMIT="$(S2_COMMIT)" S2_SRC="$(S2_SRC)" S2_BUILD="$(S2_BUILD)" \
-	python3 test/test-runner.py s2 ensure
-
-.PHONY: s2-run
-s2-run:
-	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" S2_PORT="$(S2_PORT)" \
-	S2_USER="$(S2_USER)" S2_PASSWORD="$(S2_PASSWORD)" S2_BUCKET="$(S2_BUCKET)" \
-	S2_ROOT="$(S2_ROOT)" S2_REPO="$(S2_REPO)" S2_COMMIT="$(S2_COMMIT)" \
-	S2_SRC="$(S2_SRC)" S2_BUILD="$(S2_BUILD)" \
-	python3 test/test-runner.py s2 run
-
-.PHONY: s2-start
-s2-start:
-	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" S2_PORT="$(S2_PORT)" \
-	S2_USER="$(S2_USER)" S2_PASSWORD="$(S2_PASSWORD)" S2_BUCKET="$(S2_BUCKET)" \
-	S2_ROOT="$(S2_ROOT)" S2_REPO="$(S2_REPO)" S2_COMMIT="$(S2_COMMIT)" \
-	S2_SRC="$(S2_SRC)" S2_BUILD="$(S2_BUILD)" \
-	python3 test/test-runner.py s2 launch
-
-.PHONY: s2-stop
-s2-stop:
-	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" \
-	python3 test/test-runner.py s2 stop
-
-.PHONY: s2-status
-s2-status:
-	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" S2_PORT="$(S2_PORT)" \
-	python3 test/test-runner.py s2 status
-
-.PHONY: s2-clean
-s2-clean:
-	@S2_WORKDIR="$(S2_WORKDIR)" S2_BIN="$(S2_BIN)" \
-	python3 test/test-runner.py s2 clean
+runner-images: runner-echo runner-sprocket runner-nextflow
