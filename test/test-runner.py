@@ -118,7 +118,7 @@ DEFAULTS: Dict[str, Any] = {
     "s2_pass": os.environ.get("S2_PASSWORD", "s2pass"),
     "s3_region": "us-east-1",
     "bucket": os.environ.get("S2_BUCKET", "funnel"),
-    "output_prefix": "runs",
+    "output_prefix": "",
     "runner_image": "quay.io/calypr/turbine-nextflow:local",
     "timeout": 300,
     "keep": False,
@@ -784,10 +784,7 @@ class FunnelRunner(ProcessRunner):
         return binary
 
     def generate_config(self, args: argparse.Namespace, paths: Dict[str, Path]) -> Optional[Path]:
-        # Funnel runs natively on the host in this flow; bind loopback unless a
-        # concrete address is requested (the "auto" default does not apply here).
-        host = args.host_funnel_endpoint if args.host_funnel_endpoint not in ("", "auto") else "127.0.0.1"
-
+        
         config = f"""
 Database: boltdb
 Compute: local
@@ -803,7 +800,7 @@ BoltDB:
     Path: {args.funnel_workdir}/data/funnel.db
 
 Server:
-    HostName: {host}
+    HostName: {NETWORK['funnel_host']}
     HTTPPort: \"{args.funnel_http_port}\"
     RPCPort: \"{args.funnel_rpc_port}\"
 
@@ -1000,10 +997,11 @@ def write_turbine_config(path: Path, args: argparse.Namespace) -> None:
             "endpoint": NETWORK['s2_host'] + ":" + str(args.s2_port),
             "runner_endpoint": NETWORK["s2_runner_host"] + ":" + str(args.s2_port),
             "output_bucket": args.bucket,
-            "output_prefix": args.output_prefix,
         },
         "engines": engine_configs,
     }
+    if args.output_prefix:
+        config["s3"]["output_prefix"] = args.output_prefix
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
 
@@ -1237,7 +1235,7 @@ def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
     return [s2_service, funnel_service, turbine_service]
 
 
-def submit_workflow(args: argparse.Namespace, workdir: Path) -> None:
+def submit_workflow(args: argparse.Namespace) -> None:
     engine = getattr(args, "engine", None) or "nextflow"
     if engine == "sprocket":
         info("uploading workflow runners/sprocket/test/hello_world.wdl -> pipeline/hello_world.wdl")
@@ -1245,15 +1243,17 @@ def submit_workflow(args: argparse.Namespace, workdir: Path) -> None:
             ensure_repo_relative("runners/sprocket/test/hello_world.wdl"),
             "pipeline/hello_world.wdl", args)
         input_url = ""
-    else:
+    elif engine == "nextflow":
         workflow_local = ensure_repo_relative(args.workflow_file)
         info(f"uploading workflow {workflow_local} -> pipeline/main.nf")
         workflow_url = upload_file(workflow_local, "pipeline/main.nf", args)
         payload = build_checksum_payload()
-        checksum_path = workdir / "checksum-input.txt"
+        checksum_path = Path(args.workdir) / "checksum-input.txt"
         checksum_path.write_bytes(payload)
         info("uploading checksum input -> pipeline/checksum-input.txt")
         input_url = upload_file(checksum_path, "pipeline/checksum-input.txt", args)
+    else:
+        raise ValueError(f"unsupported engine: {engine}")
 
     """Submit a workflow to the Turbine WES server."""
     wes_url = f"http://{NETWORK['turbine_host']}:{args.turbine_port}/ga4gh/wes/v1"
@@ -1271,7 +1271,7 @@ def submit_workflow(args: argparse.Namespace, workdir: Path) -> None:
         info("verifying sprocket outputs")
         verify_sprocket_outputs(args, output_dir)
         info(f"run_id={run_id} state={final_state} output_dir={output_dir} output=ok")
-    else:
+    elif engine == "nextflow":
         info("verifying nextflow checksum outputs")
         verify_nextflow_outputs(args, output_dir, {
             "md5": md5sum(payload),
@@ -1279,11 +1279,12 @@ def submit_workflow(args: argparse.Namespace, workdir: Path) -> None:
             "sha256": sha256sum(payload),
         })
         info(f"run_id={run_id} state={final_state} output_dir={output_dir} checksums=ok")
+    else:
+        raise ValueError(f"unsupported engine: {engine}")
     return 0
 
 def cmd_submit(args: argparse.Namespace) -> int:
-    engine = getattr(args, "engine", None) or "nextflow"
-    return submit_workflow(args, engine)
+    return submit_workflow(args)
 
 def cmd_test(args: argparse.Namespace) -> int:
     workdir = Path(args.workdir).resolve()

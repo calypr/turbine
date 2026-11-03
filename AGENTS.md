@@ -1,10 +1,12 @@
 # AGENTS.md — Turbine
 
-**Start here.** Two docs do the heavy lifting — read both before editing:
+**Start here.** Three docs do the heavy lifting — read them before editing:
 
 - [`DEVELOP.md`](DEVELOP.md) — the developer/agent guide: architecture, the
   `Runner` contract, the config system, the funnel/s2 test harness, and the roadmap.
 - [`README.md`](README.md) — the user quickstart: build, run the server, submit/list runs.
+- [`notes/handoff.md`](notes/handoff.md) — a point-in-time working pointer with the
+  newest P1–P5 priorities. It is a snapshot, not a contract: trust the source over it.
 
 **What Turbine is:** a Go 1.25 GA4GH **WES v1.1.0** front-end. One `turbine`
 binary (Cobra CLI: `serve`/`submit`/`list`/`engines`) that serves the WES HTTP
@@ -49,10 +51,14 @@ to build or run Turbine itself (generated bindings are committed).
   `Runner` now has `SetVersion`. It works; it's a known inconsistency to clean up.
 - **S2 now tracks `mojatter/s2` mainline** (the SigV4 header-parsing bug is
   fixed upstream as of `mojatter/s2#204`) **plus a local patch**
-  (`test/s2-dirmarker-fix.patch`, applied automatically by `test-runner.py`'s
-  `s2 ensure`) for a separate, still-unfixed-upstream gap: mainline rejects
-  S3 "directory marker" keys (trailing `/`) by design, which Nextflow's
-  `nf-amazon` S3 provider needs for an `s3://` work dir. See `DEVELOP.md §3`.
+  ([`test/s2-dirmarker-fix.patch`](test/s2-dirmarker-fix.patch), applied
+  automatically by `test-runner.py`'s `s2 ensure`) for a separate,
+  still-unfixed-upstream gap: mainline rejects S3 "directory marker" keys
+  (trailing `/`) by design, which Nextflow's `nf-amazon` S3 provider needs for
+  an `s3://` work dir. This is tracked upstream as
+  [`mojatter/s2#275`](https://github.com/mojatter/s2/issues/275); once merged
+  and tagged, bump `S2_COMMIT` and drop the patch. See `DEVELOP.md §3` and
+  [`notes/nest-execution-plan.md`](notes/nest-execution-plan.md).
 - **Nextflow's work dir is now S3-backed when S3 output is configured**
   (`runner/nextflow.go` `buildTask` sets `NXF_WORK` to
   `S3Config.RunWorkDir(runID)`) — this is the fix for the nested-TES-sub-task
@@ -77,13 +83,18 @@ to build or run Turbine itself (generated bindings are committed).
 
 ## Still to build (per `DEVELOP.md §2`, updated to match the code)
 
-1. **Implement the 3 stub runners** — engine: `snakemake`;
+1. **Validate Sprocket's S3 endpoint integration** — the runner points Sprocket
+   at non-AWS S3 via `AWS_ENDPOINT_URL`, but that was **not** verified against
+   Sprocket's real S3 client (open risk in `notes/handoff.md` P1). Stand up S2 +
+   Funnel, run `runners/sprocket/test/hello_world.wdl` end-to-end; if
+   `AWS_ENDPOINT_URL` is ignored, render the endpoint into `sprocket.toml`.
+2. **Implement the 3 stub runners** — engine: `snakemake`;
    proxy: `cromwell`, `galaxy`. Each `runners/<engine>/README.md` documents its
    environment contract and the `tesTask` Turbine must emit.
-2. **Drive runners from config** (`image`/`server`/`version`/`TesServer`) in
+3. **Drive runners from config** (`image`/`server`/`version`/`TesServer`) in
    `server/runner_setup.go` (including a `proxy` branch, which is still missing).
-3. **A Postgres `dbi.Database` impl** — the in-memory one is the reference.
-4. **Hygiene:** Makefile refs to non-existent
+4. **A Postgres `dbi.Database` impl** — the in-memory one is the reference.
+5. **Hygiene:** Makefile refs to non-existent
    `tests/endpoints` and `scripts/run_coverage.sh`; LDFLAGS `-X` the
    `internal/version` package (not present in-tree — harmless no-op today).
 

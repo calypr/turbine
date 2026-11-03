@@ -288,33 +288,8 @@ sequenceDiagram
 
 Set **`S3_ENABLED=0`** to run a pure local-storage harness (no S3).
 
-### Run the runners end-to-end
 
-```bash
-# echo runner — no Funnel, no S3: direct docker run, assert the echoed inputs
-make runner-echo-local       # builds + runs quay.io/calypr/turbine-echo:local
-make runner-echo-clean       # remove image + .runner-test
-
-# nextflow runner — full funnel + s2 flow: run test/main.nf, assert upper.txt
-make runner-nextflow         # build quay.io/calypr/turbine-nextflow:local
-make runner-nextflow-local   # start Funnel + S2, run smoke pipeline, assert upper.txt
-make runner-nextflow-clean   # remove image + .runner-test + test container
-# or directly: python3 test/test-runner.py test
-```
-
-### Standalone Funnel / S2 lifecycle
-
-Useful when driving the backend by hand or debugging.
-
-| Target | Does |
-|--------|------|
-| `make funnel` | Ensure a Funnel binary exists (default: fetch). |
-| `make funnel-fetch` / `make funnel-build` | Download a release binary / build from source. |
-| `make funnel-run` | Start Funnel natively in the foreground (with local S3). |
-| `make funnel-version` / `make funnel-clean` | Print version / stop + remove `.funnel`. |
-| `make s2` (= `make s2-ensure`) | Build `s2-server` from source (or use `S2_BUILD`). |
-| `make s2-run` / `make s2-start` / `make s2-stop` | Run foreground / start background (+ PID) / stop. |
-| `make s2-status` / `make s2-clean` | Report whether `:9000` is up / stop + remove `.s2`. |
+### Standalone Funnel / S2 / Turbine lifecycle
 
 ### Running Turbine manually against a local S2 + Funnel
 
@@ -329,47 +304,40 @@ HTTP/TES `:8000` · Funnel gRPC `:9090` · Turbine WES `:9080`.
 **1. Bring up S2** (only needed for `s3://` task I/O — skip with `S3_ENABLED=0`):
 
 ```bash
-make s2          # build/locate s2-server (idempotent; reuses .s2/bin)
-make s2-start    # start in background on :9000, wait until ready, record PID
-make s2-status   # confirm :9000 is up (exit 0 when ready)
+ ./test/test-runner.py s2 run
 ```
 
 **2. Bring up Funnel** natively (host process; its `local` driver shells out to
 the host `docker` CLI for step containers):
 
 ```bash
-make s2-start     # bring up S2 first (only for `s3://` task I/O — skip with S3_ENABLED=0)
-make funnel       # ensure a Funnel binary exists (default: fetch v0.11.14)
-make funnel-run   # runs in the FOREGROUND (S3 config on when S3_ENABLED=1)
+./test/test-runner.py funnel run
 ```
 
-`funnel-run` generates a Funnel config (local compute driver, bolt DB, and —
-when `S3_ENABLED=1` — a `GenericS3` backend pointed at S2 on
-`127.0.0.1:9000`). It blocks, so run it in its own terminal and leave it running.
 Verify it answers:
 
 ```bash
 curl -s http://127.0.0.1:8000/ga4gh/tes/v1/service-info   # Funnel service-info
 ```
 
-**3. Point Turbine at Funnel and run it.** A run only dispatches if the config
-names an engine and a `tes_server`, so you must supply one — `serve` with no
-config starts with no engines. Start from `default_config.yaml`; the one field
-that matters for a host-side run is `tes_server`:
-
-```yaml
-tes_server: http://127.0.0.1:8000        # Funnel as seen from the HOST
-engines:
-  nextflow:
-    nextflow:
-      image: quay.io/calypr/turbine-nextflow:local
-```
+**3. Point Turbine at Funnel and run it.**
 
 ```bash
-make build
-./turbine serve --config ./manual.yaml    # or: TURBINE_CONFIG=./manual.yaml make serve
-# listens on :9080, mounts /ga4gh/wes/v1
+./test/test-runner.py turbine run
 ```
+
+**4. Submit a workflow**
+
+Submit a Nextflow Job
+```bash
+./test/test-runner.py submit nextflow
+```
+
+Submit a Sprocket Job
+```bash
+./test/test-runner.py submit spocket
+```
+
 
 > **`tes_server` is dual-use.** It is the URL Turbine (on the host) submits its
 > top-level TES task to, **and** the `TES_ENDPOINT` handed to the runner image.
