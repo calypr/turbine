@@ -17,10 +17,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
+	"github.com/calypr/turbine/internal/s3client"
 	"github.com/calypr/turbine/internal/tesclient"
 )
 
@@ -32,8 +34,10 @@ import (
 //     workflow here, ro)
 //   - /turbine/outputs   DIRECTORY output (Sprocket writes the workflow's
 //     declared outputs here; Funnel uploads to S3, rw)
-//   - /turbine/scratch   Sprocket's own local launch-state + staged
-//     sprocket.toml/params dir (rw temp volume, declared in Task.Volumes)
+//   - /turbine/config    FILE inputs (Funnel materializes the run's rendered
+//     sprocket.toml and inputs.json here, ro)
+//   - /turbine/scratch   Sprocket's own local launch-state dir (rw temp volume,
+//     declared in Task.Volumes)
 const (
 	// SprocketPipelinePath is where Funnel materializes the s3:// workflow for
 	// the manager to `sprocket run` from (a DIRECTORY or FILE input).
@@ -41,15 +45,30 @@ const (
 	// SprocketOutPath is where Sprocket writes the workflow's emitted outputs
 	// (a DIRECTORY output Funnel uploads to S3).
 	SprocketOutPath = "/turbine/outputs"
-	// SprocketScratchPath is Sprocket's own local scratch dir: cwd, the
-	// generated sprocket.toml, the params source, and its run state.
+	// SprocketScratchPath is Sprocket's local scratch dir: cwd + TMPDIR (rw
+	// temp volume).
 	SprocketScratchPath = "/turbine/scratch"
+	// SprocketConfigDir is where Turbine's rendered run config (sprocket.toml
+	// and, when present, inputs.json) is materialized as FILE inputs.
+	SprocketConfigDir = "/turbine/config"
+	// SprocketConfigPath is the container path of the rendered sprocket.toml.
+	SprocketConfigPath = SprocketConfigDir + "/sprocket.toml"
+	// SprocketInputsPath is the container path of the rendered workflow inputs
+	// JSON (declared as an input only when workflow_params are present).
+	SprocketInputsPath = SprocketConfigDir + "/inputs.json"
 )
 
 // SprocketRunner is an engine runner. It dispatches a Sprocket WDL workflow by
 // submitting a single top-level TES task to a Funnel server: the task's executor
-// is the Sprocket runner image, which runs `sprocket run` with a generated
-// sprocket.toml whose own TES backend targets the same Funnel server.
+// is the Sprocket runner image, which runs `sprocket run` against a sprocket.toml
+// whose own TES backend targets the same Funnel server.
+//
+// Turbine (not the entrypoint) renders the run's sprocket.toml and the workflow
+// inputs JSON, uploads both to the run's S3 work dir, and declares them as FILE
+// inputs so Funnel materializes them into the container. This keeps the S3
+// secrets (which live in the rendered config's [run.storage.s3.auth]) and the
+// workflow params OUT of the TES task's env — and therefore out of Turbine's and
+// Funnel's logs.
 type SprocketRunner struct {
 	// VersionString is the advertised Sprocket version.
 	VersionString string
@@ -59,19 +78,21 @@ type SprocketRunner struct {
 	TesEndpoint string
 	// TesRunnerEndpoint is the TES server address from the runner's perspective.
 	TesRunnerEndpoint string
-	// S3 carries the credentials/endpoint the runner uses to resolve s3://
-	// workflow URLs and to configure Sprocket's own S3 storage. Zero value
-	// (empty AccessKey) means no S3.
+	// S3 carries the credentials/endpoint/destination Turbine uses to upload
+	// the run's rendered config + params and to declare the s3:// I/O.
 	S3 config.S3Config
 	// tes submits tasks to the TES server.
 	tes *tesclient.Client
+	// s3 uploads the run's rendered sprocket.toml + inputs.json to the run's
+	// S3 work dir (nil-safe via methods; requires an S3 destination to be set).
+	s3 *s3client.Client
 }
 
 // NewSprocketRunner builds a SprocketRunner from its config, the global TES
 // endpoint (config.TesServer), and the shared S3 config. The runner submits its
-// workflow task to that Funnel/TES server; s3 optionally seeds SPROCKET_S3_*
-// env the executor uses to configure Sprocket's own S3 storage (see the
-// entrypoint contract in runner_images/sprocket/entrypoint.sh).
+// workflow task to that Funnel/TES server and uses the S3 access to upload the
+// run's rendered config + params (see the entrypoint contract in
+// runner_images/sprocket/entrypoint.sh).
 func NewSprocketRunner(conf config.SprocketConfig, tes config.TesConfig, s3 config.S3Config) *SprocketRunner {
 	return &SprocketRunner{
 		VersionString:     "latest",
@@ -80,6 +101,7 @@ func NewSprocketRunner(conf config.SprocketConfig, tes config.TesConfig, s3 conf
 		TesRunnerEndpoint: tes.RunnerEndpoint,
 		S3:                s3,
 		tes:               tesclient.NewClient(tes.Endpoint),
+		s3:                s3client.NewClient(s3),
 	}
 }
 
@@ -106,10 +128,108 @@ func (r *SprocketRunner) Setup() error {
 	return nil
 }
 
-// RunTask builds a single top-level TES task from a WES run request and submits
-// it to the TES server, returning the new task id.
+// RunTask prepares and submits a single top-level TES task for a WES run.
+//
+// Before submitting it renders the run's sprocket.toml (including the S3 auth
+// block that carries the secrets) and the workflow inputs JSON, uploads both to
+// the run's S3 work dir, and records their s3:// URLs so buildTask can declare
+// them as FILE inputs. This is what keeps the secrets and params out of the TES
+// task env (and thus out of the logs). Sprocket therefore REQUIRES an S3 output
+// destination (OutputBucket) and a run id to be configured; without them the
+// config/params have nowhere to be uploaded and the run cannot be dispatched.
 func (r *SprocketRunner) RunTask(task wes.RunRequest) (string, error) {
-	return r.tes.CreateTask(context.Background(), r.buildTask(task))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	runID := runIDFromTask(task)
+	workDir := r.S3.RunWorkDir(runID)
+	if workDir == "" {
+		return "", fmt.Errorf("sprocket: run requires S3 (output_bucket) + a run id to upload config/params: bucket=%q runID=%q", r.S3.OutputBucket, runID)
+	}
+
+	// Parse s3://<bucket>/<key>/ into bucket + key.
+	var bucket, workKey string
+	if !strings.HasPrefix(workDir, "s3://") {
+		return "", fmt.Errorf("sprocket: unexpected work dir %q (want s3://…)", workDir)
+	}
+	rest := strings.TrimPrefix(workDir, "s3://")
+	bucket = rest
+	if slash := strings.Index(rest, "/"); slash >= 0 {
+		bucket = rest[:slash]
+		workKey = strings.Trim(rest[slash+1:], "/")
+	}
+
+	if err := r.s3.EnsureBucket(ctx, bucket); err != nil {
+		return "", fmt.Errorf("sprocket: ensure bucket %q: %w", bucket, err)
+	}
+
+	configKey := workKey + "/sprocket.toml"
+	configURL := "s3://" + bucket + "/" + configKey
+	toml := r.renderConfig(workDir)
+	if err := r.s3.PutObject(ctx, bucket, configKey, "application/toml", []byte(toml)); err != nil {
+		return "", fmt.Errorf("sprocket: upload config: %w", err)
+	}
+
+	var paramsKey, paramsURL string
+	if task.WorkflowParams != nil {
+		if b, err := json.Marshal(*task.WorkflowParams); err == nil {
+			paramsKey = workKey + "/inputs.json"
+			paramsURL = "s3://" + bucket + "/" + paramsKey
+			if err := r.s3.PutObject(ctx, bucket, paramsKey, "application/json", b); err != nil {
+				return "", fmt.Errorf("sprocket: upload inputs: %w", err)
+			}
+		}
+	}
+
+	id, err := r.tes.CreateTask(ctx, r.buildTask(task, configURL, paramsURL))
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// renderConfig produces the minimal valid sprocket.toml for a TES backend
+// pointing at r.TesEndpoint with the run's work dir as the I/O root, plus the
+// S3 storage section (region + auth) that carries the credentials. The keys are
+// the exact set Sprocket's TOML schema accepts (deny_unknown_fields): the
+// rendered config is the minimal valid shape for a TES backend + S3 storage.
+//
+// The S3 endpoint is NOT expressed here — Sprocket's S3 config has no endpoint
+// field; a non-AWS endpoint reaches Sprocket's cloud client only via the
+// AWS_ENDPOINT_URL env var (see the entrypoint), which is non-secret.
+func (r *SprocketRunner) renderConfig(workDir string) string {
+	endpoint := r.TesEndpoint
+	if r.TesRunnerEndpoint != "" {
+		endpoint = r.TesRunnerEndpoint
+	}
+	// Ensure the I/O root ends in '/' (Sprocket requires a trailing slash).
+	if !strings.HasSuffix(workDir, "/") {
+		workDir += "/"
+	}
+
+	var b strings.Builder
+	b.WriteString("[run]\n")
+	b.WriteString("backend = \"default\"\n")
+	b.WriteString("output_dir = \"" + SprocketOutPath + "\"\n\n")
+	b.WriteString("[run.backends.default]\n")
+	b.WriteString("type = \"tes\"\n")
+	b.WriteString("url = \"" + endpoint + "\"\n")
+	b.WriteString("inputs = \"" + workDir + "\"\n")
+	b.WriteString("outputs = \"" + workDir + "\"\n")
+	b.WriteString("insecure = true\n")
+
+	if r.S3.AccessKey != "" {
+		region := r.S3.Region
+		if region == "" {
+			region = "us-east-1"
+		}
+		b.WriteString("\n[run.storage.s3]\n")
+		b.WriteString("region = \"" + region + "\"\n\n")
+		b.WriteString("[run.storage.s3.auth]\n")
+		b.WriteString("access_key_id = \"" + r.S3.AccessKey + "\"\n")
+		b.WriteString("secret_access_key = \"" + r.S3.SecretKey + "\"\n")
+	}
+	return b.String()
 }
 
 // Status reports the WES state of the TES task identified by backendID by
@@ -125,26 +245,26 @@ func (r *SprocketRunner) Status(backendID string) (wes.State, error) {
 }
 
 // buildTask assembles the top-level TES task whose single executor is the
-// Sprocket manager. It mirrors the env contract in
-// runner_images/sprocket/entrypoint.sh and adds the TES I/O declarations (Inputs/
-// Outputs) that Funnel uses to materialize the s3:// workflow and copy out
-// s3:// results — identical in shape to the Nextflow runner's buildTask.
+// Sprocket manager. configURL and paramsURL are the s3:// locations (set by
+// RunTask) of the run's rendered sprocket.toml and inputs.json; they are
+// declared as FILE inputs so Funnel materializes them at SprocketConfigPath /
+// SprocketInputsPath, and their container paths are passed to the entrypoint
+// via SPROCKET_CONFIG_PATH / SPROCKET_INPUTS_PATH.
+//
+// The executor env is deliberately secret-free: it carries only non-sensitive
+// values (paths + the S3 endpoint/region, which Sprocket's TOML cannot express
+// and which Sprocket's cloud client needs via AWS_ENDPOINT_URL /
+// AWS_DEFAULT_REGION). The S3 credentials live in the rendered sprocket.toml's
+// [run.storage.s3.auth], which is uploaded to S3 — never in this env.
 //
 // Layout (container-side, all under /turbine):
-//   - /turbine/pipeline           DIRECTORY input, when workflow_url is a
-//     directory prefix (Funnel downloads the s3:// workflow tree here, ro)
-//   - /turbine/pipeline/<name>    FILE input, when workflow_url is a single
-//     object (e.g. hello_world.wdl); Funnel downloads it straight to that path
-//   - /turbine/outputs            DIRECTORY output (Sprocket writes the
-//     workflow's declared outputs here; Funnel uploads to
-//     s3://<OutputBucket>/<OutputPrefix>/runs/<runID>/)
-//   - /turbine/scratch            Sprocket's local scratch (rw volume on
-//     Task.Volumes)
-//
-// WORKFLOW_URL, SPROCKET_OUTPUT_DIR, and SPROCKET_SCRATCH are set to those
-// container paths so the runner container (and Sprocket) reads/writes the
-// Funnel-managed dirs.
-func (r *SprocketRunner) buildTask(task wes.RunRequest) tesclient.Task {
+//   - /turbine/pipeline[/<name>]  DIRECTORY/FILE input (the s3:// workflow)
+//   - /turbine/outputs            DIRECTORY output (Sprocket writes outputs;
+//     Funnel uploads to the run's output dir)
+//   - /turbine/config/sprocket.toml  FILE input (the rendered config)
+//   - /turbine/config/inputs.json    FILE input (workflow params, if present)
+//   - /turbine/scratch            rw volume (Sprocket's local scratch + cwd)
+func (r *SprocketRunner) buildTask(task wes.RunRequest, configURL, paramsURL string) tesclient.Task {
 	workflowPath := SprocketPipelinePath
 	workflowType := "DIRECTORY"
 	if isS3URL(task.WorkflowUrl) {
@@ -160,22 +280,25 @@ func (r *SprocketRunner) buildTask(task wes.RunRequest) tesclient.Task {
 		if isSingleObjectURL(task.WorkflowUrl) {
 			workflowPath = SprocketPipelinePath + "/" + path.Base(task.WorkflowUrl)
 			workflowType = "FILE"
-		} else {
-			workflowPath = SprocketPipelinePath
-			workflowType = "DIRECTORY"
 		}
 	}
 
 	env := map[string]string{
-		"TES_ENDPOINT":        r.TesEndpoint,
-		"WORKFLOW_URL":        workflowPath,
-		"SPROCKET_OUTPUT_DIR": SprocketOutPath,
-		"SPROCKET_SCRATCH":    SprocketScratchPath,
+		"TES_ENDPOINT":         r.TesEndpoint,
+		"WORKFLOW_URL":         workflowPath,
+		"SPROCKET_OUTPUT_DIR":  SprocketOutPath,
+		"SPROCKET_SCRATCH":     SprocketScratchPath,
+		"SPROCKET_CONFIG_PATH": SprocketConfigPath,
 	}
 	if r.TesRunnerEndpoint != "" {
 		env["TES_ENDPOINT"] = r.TesRunnerEndpoint
 	}
 
+	// Non-secret S3 reachability: Sprocket's S3 config has no endpoint field, so
+	// a non-AWS endpoint reaches its cloud client only via AWS_ENDPOINT_URL (set
+	// by the entrypoint from SPROCKET_S3_ENDPOINT). SPROCKET_S3_REGION is passed
+	// through for the same SDK. The container view of the endpoint is
+	// RunnerEndpoint (blank => Endpoint).
 	if r.S3.AccessKey != "" && r.S3.Endpoint != "" {
 		region := r.S3.Region
 		if region == "" {
@@ -186,31 +309,17 @@ func (r *SprocketRunner) buildTask(task wes.RunRequest) tesclient.Task {
 		} else {
 			env["SPROCKET_S3_ENDPOINT"] = r.S3.Endpoint
 		}
-		env["SPROCKET_S3_ACCESS_KEY"] = r.S3.AccessKey
-		env["SPROCKET_S3_SECRET_KEY"] = r.S3.SecretKey
 		env["SPROCKET_S3_REGION"] = region
 	}
 
-	// SPROCKET_WORK_DIR is the run-scoped S3 root (s3://<bucket>/<prefix>/work/
-	// <runID>/) the entrypoint uses to point Sprocket's TES backend at its
-	// inputs/outputs URLs. Funnel (the TES server) stages each WDL task step's
-	// inputs/outputs under this prefix, so it must be the same S3 root Turbine
-	// uses for its own I/O — the shared OutputBucket/OutputPrefix. Empty when
-	// the bucket or run id is unconfigured; the entrypoint then falls back to a
-	// local work dir and runs Sprocket's steps on the local TES backend.
-	if workDir := r.S3.RunWorkDir(runIDFromTask(task)); workDir != "" {
-		env["SPROCKET_WORK_DIR"] = workDir
+	if paramsURL != "" {
+		env["SPROCKET_INPUTS_PATH"] = SprocketInputsPath
 	}
 
 	if task.WorkflowEngineVersion != nil && *task.WorkflowEngineVersion != "" {
 		env["WORKFLOW_REVISION"] = *task.WorkflowEngineVersion
 	}
-	if task.WorkflowParams != nil {
-		if b, err := json.Marshal(*task.WorkflowParams); err == nil {
-			env["WORKFLOW_PARAMS"] = string(b)
-		}
-	}
-	env["DEBUG"] = "true"
+	// env["DEBUG"] = "true"
 
 	// Task-level TES I/O declarations (task-level, not per-executor, per GA4GH
 	// TES v1.2). Funnel's FileMapper requires every declared input/output path
@@ -223,6 +332,21 @@ func (r *SprocketRunner) buildTask(task wes.RunRequest) tesclient.Task {
 			URL:  task.WorkflowUrl,
 			Path: workflowPath,
 			Type: workflowType,
+		})
+	}
+
+	// The rendered config (and, when present, the params) are FILE inputs —
+	// Funnel downloads each straight to its container path, no listing.
+	inputs = append(inputs, tesclient.Input{
+		URL:  configURL,
+		Path: SprocketConfigPath,
+		Type: "FILE",
+	})
+	if paramsURL != "" {
+		inputs = append(inputs, tesclient.Input{
+			URL:  paramsURL,
+			Path: SprocketInputsPath,
+			Type: "FILE",
 		})
 	}
 

@@ -60,86 +60,95 @@ directories.
 > The entrypoint is therefore written in portable POSIX `sh` (busybox
 > compatible) and is syntax-checked with `dash -n`, `sh -n`, and `bash -n`.
 
+> **The config + workflow params are not rendered by the entrypoint.** Turbine
+> (the Go runner, `runner/sprocket.go`) renders `sprocket.toml` (including the
+> S3 auth block that carries the **secrets**) and `inputs.json`, uploads both to
+> the run's S3 work dir, and declares them as TES FILE inputs that Funnel
+> materializes into the container. The entrypoint only points Sprocket at those
+> mounted files. This is what keeps the S3 credentials out of the TES task
+> `env` (and therefore out of Turbine's and Funnel's logs).
+
 ## Run
 
 ```bash
+# Config + params are S3-mounted inputs (see below). The env below is
+# non-secret: no S3 access key / secret key, no workflow params.
 docker run --rm \
   -v /path/to/shared:/turbine/scratch \
   -v /path/to/out:/turbine/outputs \
-  -e TES_ENDPOINT="http://127.0.0.1:8000" \
   -e WORKFLOW_URL="/turbine/pipeline/hello_world.wdl" \
-  -e SPROCKET_WORK_DIR="s3://bucket/turbine/work/run-42/" \
+  -e SPROCKET_CONFIG_PATH="/turbine/config/sprocket.toml" \
+  -e SPROCKET_INPUTS_PATH="/turbine/config/inputs.json" \
   -e SPROCKET_S3_ENDPOINT="http://s2:8000" \
-  -e SPROCKET_S3_ACCESS_KEY="AKIAEXAMPLE" \
-  -e SPROCKET_S3_SECRET_KEY="SECRETEXAMPLE" \
+  -e SPROCKET_S3_REGION="us-east-1" \
   quay.io/calypr/turbine-sprocket:local
 ```
 
 ### Environment contract
 
-The runner (Go side, `runner/sprocket.go`) emits this contract into the TES
-task's `env`; the entrypoint consumes it.
+The runner (Go side, `runner/sprocket.go`) emits this **non-secret** contract
+into the TES task's `env`; the entrypoint consumes it. The S3 credentials are
+**not** in the env — they live inside the mounted `sprocket.toml`.
 
-| Variable                | Required | Default           | Description                                                                                          |
-| ----------------------- | -------- | ----------------- | ---------------------------------------------------------------------------------------------------- |
-| `TES_ENDPOINT`          | **yes**  | —                 | TES/Funnel base URL, **no trailing slash** (e.g. `http://funnel:8085`)                                |
-| `WORKFLOW_URL`          | **yes**  | —                 | Path/URL of the Sprocket workflow (WDL). A single-object `s3://` URL is mounted to `/turbine/pipeline/<name>`; a directory prefix is mounted to `/turbine/pipeline` |
-| `SPROCKET_OUTPUT_DIR`   | no       | `/turbine/outputs` | Directory for Sprocket `--output-dir` (local artifacts; TES outputs are the source of truth)          |
-| `SPROCKET_SCRATCH`      | no       | `/turbine/scratch` | Working scratch dir; `TMPDIR` is set under it and the rendered `sprocket.toml` + `inputs.json` live here |
-| `SPROCKET_WORK_DIR`     | no       | `SPROCKET_OUTPUT_DIR` | Run-scoped S3 root (`s3://<bucket>/<prefix>/work/<runID>/`). Rendered as the TES backend `inputs`/`outputs` |
-| `SPROCKET_S3_ENDPOINT`  | no       | —                 | S3-compatible endpoint (e.g. `http://s2:8000`). Exported as `AWS_ENDPOINT_URL` so Sprocket's S3 client targets it instead of AWS |
-| `SPROCKET_S3_ACCESS_KEY`| no       | —                 | S3 access key id. Rendered into `[run.storage.s3.auth]` and exported as `AWS_ACCESS_KEY_ID`            |
-| `SPROCKET_S3_SECRET_KEY`| no       | —                 | S3 secret access key. Rendered into `[run.storage.s3.auth]` and exported as `AWS_SECRET_ACCESS_KEY`     |
-| `SPROCKET_S3_REGION`    | no       | `us-east-1`       | S3 region. Rendered into `[run.storage.s3]` and exported as `AWS_DEFAULT_REGION`                       |
-| `WORKFLOW_REVISION`     | no       | —                 | *(currently informational — Sprocket resolves the workflow by `WORKFLOW_URL`)*                          |
-| `WORKFLOW_PARAMS`       | no       | —                 | JSON object of workflow inputs. Written verbatim to `inputs.json` and passed as Sprocket's `@inputs.json` |
-| `DEBUG`                 | no       | —                 | Set (any value) to add Sprocket `-vv` verbosity                                                        |
+| Variable                | Required | Default                 | Description                                                                                          |
+| ----------------------- | -------- | ----------------------- | ---------------------------------------------------------------------------------------------------- |
+| `WORKFLOW_URL`          | **yes**  | —                       | Path/URL of the Sprocket workflow (WDL). A single-object `s3://` URL is mounted to `/turbine/pipeline/<name>`; a directory prefix is mounted to `/turbine/pipeline` |
+| `SPROCKET_CONFIG_PATH`  | **yes**  | `/turbine/config/sprocket.toml` | Container path of the rendered `sprocket.toml` (a mounted S3 input) — passed to `sprocket --config` |
+| `SPROCKET_INPUTS_PATH`  | no       | —                       | Container path of the rendered `inputs.json` (mounted S3 input), passed to Sprocket as `@<path>`. Absent => no inputs |
+| `SPROCKET_OUTPUT_DIR`   | no       | `/turbine/outputs`      | Directory for Sprocket `--output-dir` (local artifacts; TES outputs are the source of truth)         |
+| `SPROCKET_SCRATCH`      | no       | `/turbine/scratch`      | Working scratch dir (Sprocket cwd + `TMPDIR`)                                                         |
+| `SPROCKET_S3_ENDPOINT`  | no       | —                       | S3-compatible endpoint (e.g. `http://s2:8000`). Non-secret. Exported as `AWS_ENDPOINT_URL` so Sprocket's S3 client targets it instead of AWS |
+| `SPROCKET_S3_REGION`    | no       | `us-east-1`             | S3 region. Non-secret. Exported as `AWS_DEFAULT_REGION`                                               |
+| `WORKFLOW_REVISION`     | no       | —                       | *(currently informational — Sprocket resolves the workflow by `WORKFLOW_URL`)*                        |
+| `DEBUG`                 | no       | —                       | Set (any value) to add Sprocket `-vv` verbosity                                                       |
 
-The S3 variables are only emitted by the Go runner when an S3 output is
-configured (`r.S3.AccessKey != "" && r.S3.Endpoint != ""`); otherwise the
-runner runs with local storage only.
+The S3 credentials are emitted by the Go runner **only inside the rendered
+`sprocket.toml`** (uploaded to the run's S3 work dir) when S3 is configured
+(`r.S3.AccessKey != ""`); they are never placed in the TES task `env`.
+Sprocket therefore **requires** an S3 output destination + a run id to be
+configured — without them there is no place to upload the config/params, and
+`RunTask` fails.
 
 ### What the entrypoint does
 
-1. Validates `TES_ENDPOINT` and `WORKFLOW_URL`.
-2. Renders a **minimal valid** `sprocket.toml` (Sprocket config is
-   `deny_unknown_fields`, so only known keys are emitted):
-
-   ```toml
-   [run]
-   backend = "default"
-   output_dir = "<SPROCKET_OUTPUT_DIR>"
-
-   [run.backends.default]
-   type = "tes"
-   url = "<TES_ENDPOINT>"
-   inputs  = "<SPROCKET_WORK_DIR>/"   # must end with /
-   outputs = "<SPROCKET_WORK_DIR>/"   # must end with /
-   insecure = true                    # because url is not https
-
-   [run.storage.s3]                   # only when SPROCKET_S3_ACCESS_KEY/SECRET_KEY set
-   region = "<SPROCKET_S3_REGION>"
-
-   [run.storage.s3.auth]
-   access_key_id     = "<SPROCKET_S3_ACCESS_KEY>"
-   secret_access_key = "<SPROCKET_S3_SECRET_KEY>"
-   ```
-
-3. If `WORKFLOW_PARAMS` is set and not `{}`, writes it verbatim to
-   `inputs.json` and passes it as `@inputs.json` (Sprocket's native
-   `@file` input mechanism — no shell-side JSON parsing).
-4. Exports the AWS SDK env vars (`AWS_ENDPOINT_URL`,
-   `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION`) so
-   Sprocket's `cloud_copy`-based S3 client targets the configured endpoint.
-5. Runs:
+1. Validates `WORKFLOW_URL` and that `SPROCKET_CONFIG_PATH` exists (it is a
+   mounted S3 input); if `SPROCKET_INPUTS_PATH` is set, validates it exists too.
+2. Exports the non-secret AWS SDK env vars `AWS_ENDPOINT_URL` (from
+   `SPROCKET_S3_ENDPOINT`) and `AWS_DEFAULT_REGION` (from `SPROCKET_S3_REGION`)
+   so Sprocket's `cloud_copy`-based S3 client reaches the configured endpoint.
+   (Sprocket's TOML has no endpoint field, so this MUST come via env.)
+3. Runs, using the mounted config and (if present) inputs:
 
    ```bash
    sprocket run "$WORKFLOW_URL" \
-     --config "$SCRATCH/sprocket.toml" \
+     --config "$SPROCKET_CONFIG_PATH" \
      --skip-config-search \
      --output-dir "$SPROCKET_OUTPUT_DIR" \
-     [@inputs.json]
+     [@"$SPROCKET_INPUTS_PATH"]
    ```
+
+The `sprocket.toml` that Turbine renders (with the S3 auth block carrying the
+secrets) looks like:
+
+```toml
+[run]
+backend = "default"
+output_dir = "/turbine/outputs"
+
+[run.backends.default]
+type = "tes"
+url = "<TES_ENDPOINT>"
+inputs  = "s3://<bucket>/<prefix>/work/<runID>/"   # must end with /
+outputs = "s3://<bucket>/<prefix>/work/<runID>/"   # must end with /
+insecure = true                    # because url is not https
+
+[run.storage.s3]                   # only when S3 is configured
+region = "<SPROCKET_S3_REGION>"
+
+[run.storage.s3.auth]
+access_key_id     = "<access key id>"
+secret_access_key = "<secret access key>"
+```
 
 ### Non-AWS S3 endpoint: best-effort, needs integration validation
 
@@ -192,19 +201,21 @@ as `executors[0].image`, the env contract above in `env`, and a
         "WORKFLOW_URL": "/turbine/pipeline/hello_world.wdl",
         "SPROCKET_OUTPUT_DIR": "/turbine/outputs",
         "SPROCKET_SCRATCH": "/turbine/scratch",
-        "SPROCKET_WORK_DIR": "s3://funnel/turbine/work/run-42/",
+        "SPROCKET_CONFIG_PATH": "/turbine/config/sprocket.toml",
         "SPROCKET_S3_ENDPOINT": "http://s2:8000",
-        "SPROCKET_S3_ACCESS_KEY": "AKIAEXAMPLE",
-        "SPROCKET_S3_SECRET_KEY": "SECRETEXAMPLE",
-        "SPROCKET_S3_REGION": "us-east-1",
-        "WORKFLOW_PARAMS": "{}"
+        "SPROCKET_S3_REGION": "us-east-1"
       },
       "ignore_error": false
     }
   ],
-  "volumes": [
-    { "name": "sprocket-scratch", "mount_path": "/turbine/scratch", "read_only": false }
+  "inputs": [
+    { "url": "s3://funnel/pipeline/hello_world.wdl", "path": "/turbine/pipeline/hello_world.wdl", "type": "FILE" },
+    { "url": "s3://funnel/turbine/work/run-42/sprocket.toml", "path": "/turbine/config/sprocket.toml", "type": "FILE" }
   ],
+  "outputs": [
+    { "url": "s3://funnel/turbine/runs/run-42/", "path": "/turbine/outputs", "type": "DIRECTORY" }
+  ],
+  "volumes": [ "/turbine/scratch" ],
   "tags": { "turbine/workflow_engine": "sprocket" }
 }
 ```

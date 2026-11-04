@@ -12,6 +12,12 @@ tes_server: http://127.0.0.1:8000
 # 172.17.0.1, or host.docker.internal), NOT the host loopback. `region`
 # defaults to us-east-1 when empty. Leave access_key empty to disable S3
 # injection entirely (local/relative URLs still work).
+#
+# NOTE: the Sprocket runner REQUIRES an S3 output destination to be configured
+# (access_key + output_bucket + a run id). It renders the sprocket.toml (which
+# carries the S3 auth) + workflow params, uploads both to the run's S3 work dir,
+# and declares them as TES FILE inputs — keeping the S3 secrets out of the
+# logged task env. Without output_bucket, Sprocket runs fail at dispatch.
 # s3:
 #   access_key: s2user
 #   secret_key: s2pass

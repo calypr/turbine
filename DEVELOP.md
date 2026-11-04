@@ -23,7 +23,10 @@ Turbine is a **working WES control plane**: it serves the full WES HTTP surface
 background **watcher** dispatches it to its `runner.Runner` (`RunTask`) and polls
 the backend (`Status`) to a terminal state. The **Nextflow runner** is fully
 implemented, as is the **Sprocket runner** (WDL 1.3 via Sprocket's native TES
-backend); **Snakemake, Cromwell, and Galaxy are still stubs**. The
+backend; it renders the `sprocket.toml` + workflow params, uploads them to the
+run's S3 work dir, and declares them as TES FILE inputs — keeping the S3 secrets
+out of the logged task env; this requires an S3 output destination to be
+configured); **Snakemake, Cromwell, and Galaxy are still stubs**. The
 mature, tested pieces are the **runner images** (`echo`, `nextflow`) and the
 **funnel/s2 test harness**. The remaining work is the four stub runners,
 config-driven wiring, and a Postgres backend (see

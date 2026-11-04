@@ -1,31 +1,36 @@
 version 1.3
 
-task hello_world {
-    meta {
-        description: "Minimal hello world task for Sprocket using WDL 1.3"
-        author: "Venkat Malladi"
+task CalculateChecksum {
+    input {
+        File file_to_check
     }
 
-    command <<<
-        set -euo pipefail
-        echo "Hello World from Sprocket" > output.txt
-    >>>
+    command {
+        # Calculate the checksum, extract just the hash string, and write to a file
+        sha256sum ~{file_to_check} | cut -d' ' -f1 > hash.txt
+    }
+
+    output {
+        # Read the hash string from the file back into WDL
+        String checksum = read_string("hash.txt")
+    }
 
     requirements {
-        container: "ubuntu:22.04"
-        cpu: 1
-    }
-
-    hints {
-        preemptible: 1
+        container: "ubuntu:latest"
     }
 }
 
-workflow hello_world_workflow {
-    meta {
-        description: "Hello world workflow for Sprocket"
+
+workflow ChecksumWorkflow {
+    input {
+        File input_file
     }
 
-    call hello_world
+    call CalculateChecksum {
+        file_to_check = input_file
+    }
 
+    output {
+        String file_hash = CalculateChecksum.checksum
+    }
 }

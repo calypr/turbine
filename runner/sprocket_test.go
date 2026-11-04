@@ -2,17 +2,111 @@ package runner
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
 )
 
-// assertSprocketTaskCommon checks the bits of a submitted task that should be
-// present regardless of S3 configuration (image + core env).
-func assertSprocketTaskCommon(t *testing.T, last *map[string]any, tsURL string, workflowURL string) {
+// s3stub is a minimal in-memory S3 endpoint (HeadBucket/CreateBucket/PutObject)
+// sufficient to exercise the runner's aws-sdk-go-v2 uploads. It records
+// uploaded object bodies keyed by "bucket/key".
+type s3stub struct {
+	mu      sync.Mutex
+	buckets map[string]bool
+	objects map[string][]byte
+}
+
+func newS3Stub() *s3stub {
+	return &s3stub{buckets: map[string]bool{}, objects: map[string][]byte{}}
+}
+
+func (s *s3stub) serve() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.SplitN(strings.Trim(r.URL.Path, "/"), "/", 2)
+		if len(parts) == 0 || parts[0] == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		bucket := parts[0]
+		key := ""
+		if len(parts) == 2 {
+			key = parts[1]
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		switch {
+		case key == "":
+			if r.Method == http.MethodHead {
+				if s.buckets[bucket] {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			if r.Method == http.MethodPut {
+				s.buckets[bucket] = true
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		default:
+			if r.Method == http.MethodPut {
+				body, _ := io.ReadAll(r.Body)
+				s.objects[bucket+"/"+key] = body
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+	return mux
+}
+
+// startS3Stub starts the fake S3 server and returns an S3Config (host view of
+// Endpoint pointing at it) with the shared OutputBucket/OutputPrefix used
+// across the runner tests, plus the stub for assertions.
+func startS3Stub(t *testing.T) (config.S3Config, *s3stub) {
+	t.Helper()
+	stub := newS3Stub()
+	ts := httptest.NewServer(stub.serve())
+	t.Cleanup(ts.Close)
+	cfg := config.S3Config{
+		AccessKey:    "s2user",
+		SecretKey:    "s2pass",
+		Region:       "us-east-1",
+		Endpoint:     ts.URL,
+		OutputBucket: "funnel",
+		OutputPrefix: "turbine",
+	}
+	return cfg, stub
+}
+
+// taggedReq returns a RunRequest with the given run id carried via Tags (as the
+// watcher does before dispatch) plus the given params (nil => no params).
+func taggedReq(workflowURL, runID string, params map[string]interface{}) wes.RunRequest {
+	req := wes.RunRequest{
+		WorkflowType:        "wdl",
+		WorkflowTypeVersion: "1.3",
+		WorkflowUrl:         workflowURL,
+	}
+	if runID != "" {
+		req.Tags = &map[string]string{RunIDTag: runID}
+	}
+	if params != nil {
+		req.WorkflowParams = &params
+	}
+	return req
+}
+
+func getEnv(t *testing.T, last *map[string]any) map[string]any {
 	t.Helper()
 	execs, ok := (*last)["executors"].([]any)
 	if !ok || len(execs) != 1 {
@@ -22,227 +116,191 @@ func assertSprocketTaskCommon(t *testing.T, last *map[string]any, tsURL string, 
 	if !ok {
 		t.Fatalf("executor[0] is not an object: %v", execs[0])
 	}
-	if img, _ := exec["image"].(string); img != "ghcr.io/stjude-rust-labs/sprocket:local" {
-		t.Errorf("executor image = %v", exec["image"])
-	}
 	env, ok := exec["env"].(map[string]any)
 	if !ok {
 		t.Fatalf("executor env is not an object: %v", exec["env"])
 	}
-	if env["TES_ENDPOINT"] != tsURL {
-		t.Errorf("env TES_ENDPOINT = %v, want %q", env["TES_ENDPOINT"], tsURL)
-	}
-	if env["WORKFLOW_URL"] != workflowURL {
-		t.Errorf("env WORKFLOW_URL = %v, want %q", env["WORKFLOW_URL"], workflowURL)
-	}
-	if env["SPROCKET_OUTPUT_DIR"] != SprocketOutPath {
-		t.Errorf("env SPROCKET_OUTPUT_DIR = %v, want %q", env["SPROCKET_OUTPUT_DIR"], SprocketOutPath)
-	}
-	if env["SPROCKET_SCRATCH"] != SprocketScratchPath {
-		t.Errorf("env SPROCKET_SCRATCH = %v, want %q", env["SPROCKET_SCRATCH"], SprocketScratchPath)
-	}
+	return env
 }
 
-func TestSprocketRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
-	ts, last := captureTask()
-	defer ts.Close()
-
-	params := map[string]interface{}{"input": "samples.csv"}
-	req := wes.RunRequest{
-		WorkflowType:          "wdl",
-		WorkflowTypeVersion:   "1.3",
-		WorkflowUrl:           "s3://funnel/pipeline",
-		WorkflowEngineVersion: ptr("v0.31.0"),
-		WorkflowParams:        &params,
-	}
-
-	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
-	if err := r.Setup(); err != nil {
-		t.Fatalf("Setup: %v", err)
-	}
-
-	if id, _ := r.RunTask(req); id != "task-42" {
-		t.Fatalf("RunTask id = %q, want task-42", id)
-	}
-
-	// Core env present, but NO SPROCKET_S3_* vars (S3 unconfigured).
-	assertSprocketTaskCommon(t, last, ts.URL, SprocketPipelinePath)
-	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
-	if env["WORKFLOW_REVISION"] != "v0.31.0" {
-		t.Errorf("env WORKFLOW_REVISION = %v, want v0.31.0", env["WORKFLOW_REVISION"])
-	}
-	if _, ok := env["WORKFLOW_PARAMS"]; !ok {
-		t.Errorf("env should contain WORKFLOW_PARAMS")
-	}
-	for _, k := range []string{"SPROCKET_S3_ENDPOINT", "SPROCKET_S3_ACCESS_KEY", "SPROCKET_S3_SECRET_KEY", "SPROCKET_S3_REGION", "SPROCKET_WORK_DIR"} {
-		if _, ok := env[k]; ok {
-			t.Errorf("env should not contain %s when S3 is unconfigured", k)
-		}
-	}
-	// Inputs are declared (s3://) but the Output destination is not (no bucket).
-	inputs, _ := (*last)["inputs"].([]any)
-	if len(inputs) != 1 {
-		t.Fatalf("expected 1 input (s3:// pipeline), got %v", (*last)["inputs"])
-	}
-	in, _ := inputs[0].(map[string]any)
-	if in["url"] != "s3://funnel/pipeline" {
-		t.Errorf("input url = %v", in["url"])
-	}
-	if in["path"] != SprocketPipelinePath {
-		t.Errorf("input path = %v, want %q", in["path"], SprocketPipelinePath)
-	}
-	if in["type"] != "DIRECTORY" {
-		t.Errorf("input type = %v, want DIRECTORY", in["type"])
-	}
-	if _, ok := (*last)["outputs"]; ok {
-		t.Errorf("no outputs expected when S3.OutputBucket is empty, got %v", (*last)["outputs"])
-	}
-	// Volumes should include the scratch path.
-	vols, ok := (*last)["volumes"].([]any)
+func getInputByPath(t *testing.T, last *map[string]any, containerPath string) map[string]any {
+	t.Helper()
+	inputs, ok := (*last)["inputs"].([]any)
 	if !ok {
-		t.Fatalf("expected volumes to be an array, got %v", (*last)["volumes"])
+		t.Fatalf("inputs missing: %v", (*last)["inputs"])
 	}
-	found := false
-	for _, v := range vols {
-		if s, _ := v.(string); s == SprocketScratchPath {
-			found = true
+	for _, raw := range inputs {
+		in, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if in["path"] == containerPath {
+			return in
 		}
 	}
-	if !found {
-		t.Errorf("volumes = %v, should include %q", vols, SprocketScratchPath)
-	}
+	t.Fatalf("no input with path %q; inputs=%v", containerPath, inputs)
+	return nil
 }
 
-func TestSprocketRunTaskDeclaresSingleFileWorkflowAsFileInput(t *testing.T) {
+func TestSprocketRunTaskUploadsConfigAndDeclaresInputs(t *testing.T) {
+	cfg, stub := startS3Stub(t)
 	ts, last := captureTask()
 	defer ts.Close()
 
-	req := wes.RunRequest{
-		WorkflowType:        "wdl",
-		WorkflowTypeVersion: "1.3",
-		WorkflowUrl:         "s3://funnel/pipeline/hello_world.wdl",
-	}
-
-	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
+	req := taggedReq("s3://funnel/pipeline/hello_world.wdl", "run-42", nil)
+	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, config.TesConfig{Endpoint: ts.URL}, cfg)
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
-
-	if _, err := r.RunTask(req); err != nil {
-		t.Fatalf("RunTask: %v", err)
+	if id, err := r.RunTask(req); err != nil || id != "task-42" {
+		t.Fatalf("RunTask id=%q err=%v", id, err)
 	}
 
-	wantPath := SprocketPipelinePath + "/hello_world.wdl"
-	assertSprocketTaskCommon(t, last, ts.URL, wantPath)
-	inputs, _ := (*last)["inputs"].([]any)
-	if len(inputs) != 1 {
-		t.Fatalf("expected 1 input, got %v", (*last)["inputs"])
+	// The rendered config was uploaded (with the S3 auth block — the secrets
+	// live HERE, not in the env).
+	s3cfgPath := "funnel/turbine/work/run-42/sprocket.toml"
+	toml, ok := stub.objects[s3cfgPath]
+	if !ok {
+		t.Fatalf("expected config uploaded to %s; objects=%v", s3cfgPath, stub.objects)
 	}
-	in, _ := inputs[0].(map[string]any)
-	if in["path"] != wantPath {
-		t.Fatalf("input path = %v, want %q", in["path"], wantPath)
-	}
-	if in["type"] != "FILE" {
-		t.Fatalf("input type = %v, want FILE", in["type"])
-	}
-
-	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
-	if env["WORKFLOW_URL"] != wantPath {
-		t.Fatalf("WORKFLOW_URL = %v, want %q", env["WORKFLOW_URL"], wantPath)
-	}
-}
-
-func TestSprocketRunTaskDeclaresS3IO(t *testing.T) {
-	ts, last := captureTask()
-	defer ts.Close()
-
-	// Simulate the watcher setting the run-id tag before dispatch.
-	tagged := map[string]string{RunIDTag: "run-42"}
-	req := wes.RunRequest{
-		WorkflowType:        "wdl",
-		WorkflowTypeVersion: "1.3",
-		WorkflowUrl:         "s3://funnel/pipeline",
-		Tags:                &tagged,
-	}
-
-	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, config.TesConfig{Endpoint: ts.URL}, s3cfg())
-	if err := r.Setup(); err != nil {
-		t.Fatalf("Setup: %v", err)
-	}
-
-	if id, _ := r.RunTask(req); id != "task-42" {
-		t.Fatalf("RunTask id = %q, want task-42", id)
-	}
-
-	assertSprocketTaskCommon(t, last, ts.URL, SprocketPipelinePath)
-	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
-	wantS3 := map[string]string{
-		"SPROCKET_S3_ENDPOINT":   "http://127.0.0.1:9000",
-		"SPROCKET_S3_ACCESS_KEY": "s2user",
-		"SPROCKET_S3_SECRET_KEY": "s2pass",
-		"SPROCKET_S3_REGION":     "us-east-1",
-		// Run-scoped S3 root the entrypoint uses for the TES backend inputs/outputs.
-		"SPROCKET_WORK_DIR": "s3://funnel/turbine/work/run-42/",
-	}
-	for k, v := range wantS3 {
-		if env[k] != v {
-			t.Errorf("env %s = %v, want %q", k, env[k], v)
+	tstr := string(toml)
+	for _, want := range []string{
+		`backend = "default"`,
+		`type = "tes"`,
+		`url = "` + ts.URL + `"`,
+		`inputs = "s3://funnel/turbine/work/run-42/"`,
+		`access_key_id = "s2user"`,
+		`secret_access_key = "s2pass"`,
+	} {
+		if !strings.Contains(tstr, want) {
+			t.Errorf("uploaded config missing %q\ngot:\n%s", want, tstr)
 		}
 	}
 
-	// s3:// output should be declared on the task with the derived destination.
+	// No params => no inputs.json uploaded.
+	if _, ok := stub.objects["funnel/turbine/work/run-42/inputs.json"]; ok {
+		t.Error("inputs.json should not be uploaded when params are absent")
+	}
+
+	// Task declares: workflow FILE + config FILE (and no inputs FILE).
+	workflowIn := getInputByPath(t, last, SprocketPipelinePath+"/hello_world.wdl")
+	if workflowIn["url"] != "s3://funnel/pipeline/hello_world.wdl" || workflowIn["type"] != "FILE" {
+		t.Errorf("workflow input = %v", workflowIn)
+	}
+	cfgIn := getInputByPath(t, last, SprocketConfigPath)
+	if cfgIn["url"] != "s3://funnel/turbine/work/run-42/sprocket.toml" || cfgIn["type"] != "FILE" {
+		t.Errorf("config input = %v", cfgIn)
+	}
+	if inputs := (*last)["inputs"].([]any); len(inputs) != 2 {
+		t.Errorf("expected 2 inputs (workflow+config), got %d: %v", len(inputs), inputs)
+	}
+
+	// Env: non-secret values present, secrets/params/work-dir absent.
+	env := getEnv(t, last)
+	if env["TES_ENDPOINT"] != ts.URL {
+		t.Errorf("TES_ENDPOINT = %v", env["TES_ENDPOINT"])
+	}
+	if env["WORKFLOW_URL"] != SprocketPipelinePath+"/hello_world.wdl" {
+		t.Errorf("WORKFLOW_URL = %v", env["WORKFLOW_URL"])
+	}
+	if env["SPROCKET_CONFIG_PATH"] != SprocketConfigPath {
+		t.Errorf("SPROCKET_CONFIG_PATH = %v, want %q", env["SPROCKET_CONFIG_PATH"], SprocketConfigPath)
+	}
+	if env["SPROCKET_S3_ENDPOINT"] != cfg.Endpoint {
+		t.Errorf("SPROCKET_S3_ENDPOINT = %v, want %q", env["SPROCKET_S3_ENDPOINT"], cfg.Endpoint)
+	}
+	if env["SPROCKET_S3_REGION"] != "us-east-1" {
+		t.Errorf("SPROCKET_S3_REGION = %v", env["SPROCKET_S3_REGION"])
+	}
+	for _, k := range []string{"SPROCKET_S3_ACCESS_KEY", "SPROCKET_S3_SECRET_KEY", "SPROCKET_WORK_DIR", "WORKFLOW_PARAMS", "SPROCKET_INPUTS_PATH"} {
+		if _, present := env[k]; present {
+			t.Errorf("env should NOT contain %q (got %v)", k, env[k])
+		}
+	}
+
+	// Output declared at the run's output dir.
 	outputs, ok := (*last)["outputs"].([]any)
 	if !ok || len(outputs) != 1 {
 		t.Fatalf("expected 1 output, got %v", (*last)["outputs"])
 	}
-	out, _ := outputs[0].(map[string]any)
-	wantDest := "s3://funnel/turbine/runs/run-42/"
-	if out["url"] != wantDest {
-		t.Errorf("output url = %v, want %q", out["url"], wantDest)
-	}
-	if out["path"] != SprocketOutPath {
-		t.Errorf("output path = %v, want %q", out["path"], SprocketOutPath)
-	}
-	if out["type"] != "DIRECTORY" {
-		t.Errorf("output type = %v, want DIRECTORY", out["type"])
+	out := outputs[0].(map[string]any)
+	if out["url"] != "s3://funnel/turbine/runs/run-42/" || out["path"] != SprocketOutPath {
+		t.Errorf("output = %v", out)
 	}
 }
 
-func TestSprocketRunTaskNoS3OutputWithoutRunID(t *testing.T) {
+func TestSprocketRunTaskUploadsParamsWhenPresent(t *testing.T) {
+	cfg, stub := startS3Stub(t)
 	ts, last := captureTask()
 	defer ts.Close()
 
-	req := wes.RunRequest{
-		WorkflowType:        "wdl",
-		WorkflowTypeVersion: "1.3",
-		WorkflowUrl:         "s3://funnel/pipeline",
+	params := map[string]interface{}{"name": "world", "count": 3}
+	req := taggedReq("s3://funnel/pipeline/hello_world.wdl", "run-7", params)
+	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, config.TesConfig{Endpoint: ts.URL}, cfg)
+	if _, err := r.RunTask(req); err != nil {
+		t.Fatalf("RunTask: %v", err)
 	}
 
-	r := NewSprocketRunner(config.SprocketConfig{Image: "ghcr.io/stjude-rust-labs/sprocket:local"}, config.TesConfig{Endpoint: ts.URL}, s3cfg())
-	if err := r.Setup(); err != nil {
-		t.Fatalf("Setup: %v", err)
+	// params uploaded as a JSON object.
+	p, ok := stub.objects["funnel/turbine/work/run-7/inputs.json"]
+	if !ok {
+		t.Fatalf("expected inputs.json uploaded; objects=%v", stub.objects)
 	}
-	_, _ = r.RunTask(req)
+	var decoded map[string]interface{}
+	if err := json.Unmarshal(p, &decoded); err != nil {
+		t.Fatalf("inputs.json not valid JSON: %v (%q)", err, p)
+	}
+	if decoded["name"] != "world" || decoded["count"] != float64(3) {
+		t.Errorf("inputs.json decoded = %v", decoded)
+	}
 
-	// No run id was set -> no output destination can be derived -> no outputs.
-	if _, ok := (*last)["outputs"]; ok {
-		t.Errorf("no outputs expected when run id is missing, got %v", (*last)["outputs"])
+	// config + params both declared as inputs (3 total: workflow+config+params).
+	getInputByPath(t, last, SprocketConfigPath)
+	in := getInputByPath(t, last, SprocketInputsPath)
+	if in["url"] != "s3://funnel/turbine/work/run-7/inputs.json" || in["type"] != "FILE" {
+		t.Errorf("params input = %v", in)
+	}
+	if inputs := (*last)["inputs"].([]any); len(inputs) != 3 {
+		t.Errorf("expected 3 inputs, got %d: %v", len(inputs), inputs)
+	}
+
+	// env carries the params path, still no secrets.
+	env := getEnv(t, last)
+	if env["SPROCKET_INPUTS_PATH"] != SprocketInputsPath {
+		t.Errorf("SPROCKET_INPUTS_PATH = %v", env["SPROCKET_INPUTS_PATH"])
+	}
+	if _, present := env["WORKFLOW_PARAMS"]; present {
+		t.Errorf("env should NOT contain WORKFLOW_PARAMS")
+	}
+	if _, present := env["SPROCKET_S3_SECRET_KEY"]; present {
+		t.Errorf("env should NOT contain SPROCKET_S3_SECRET_KEY")
 	}
 }
 
-func TestSprocketOutputDirHelper(t *testing.T) {
-	r := NewSprocketRunner(config.SprocketConfig{}, config.TesConfig{}, s3cfg())
-	if got := r.OutputDirFor("run-7"); got != "s3://funnel/turbine/runs/run-7/" {
-		t.Errorf("OutputDirFor = %q, want s3://funnel/turbine/runs/run-7/", got)
+func TestSprocketRunTaskRequiresS3AndRunID(t *testing.T) {
+	ts, last := captureTask()
+	defer ts.Close()
+
+	// No output bucket => no upload destination => RunTask must fail (and no
+	// TES task should be created).
+	r := NewSprocketRunner(config.SprocketConfig{Image: "img"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{
+		AccessKey: "k", SecretKey: "s", Endpoint: "http://s3", OutputPrefix: "turbine",
+	})
+	req := taggedReq("s3://funnel/pipeline/hello_world.wdl", "run-1", nil)
+	if _, err := r.RunTask(req); err == nil {
+		t.Fatal("expected RunTask to error when S3 output bucket is unset")
 	}
-	if got := r.OutputDirFor(""); got != "" {
-		t.Errorf("OutputDirFor(\"\") = %q, want empty", got)
+	if *last != nil {
+		t.Errorf("no TES task should have been submitted, got %v", *last)
 	}
 
-	// No bucket -> no destination even with an id.
-	r2 := NewSprocketRunner(config.SprocketConfig{}, config.TesConfig{}, config.S3Config{OutputPrefix: "turbine"})
-	if got := r2.OutputDirFor("run-7"); got != "" {
-		t.Errorf("OutputDirFor without bucket = %q, want empty", got)
+	// Bucket set but no run id => still no destination => error.
+	r2 := NewSprocketRunner(config.SprocketConfig{Image: "img"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{
+		AccessKey: "k", SecretKey: "s", Endpoint: "http://s3", OutputBucket: "funnel",
+	})
+	req2 := taggedReq("s3://funnel/pipeline/hello_world.wdl", "", nil) // no run id
+	if _, err := r2.RunTask(req2); err == nil {
+		t.Fatal("expected RunTask to error when run id is missing")
 	}
 }
 
