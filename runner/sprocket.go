@@ -218,6 +218,8 @@ func (r *SprocketRunner) renderConfig(workDir string) string {
 	b.WriteString("outputs = \"" + workDir + "\"\n")
 	b.WriteString("insecure = true\n")
 
+	b.WriteString("[server.engine.http]\ncache_dir = \"" + workDir + ".cache" + "\"\n")
+
 	if r.S3.AccessKey != "" {
 		region := r.S3.Region
 		if region == "" {

@@ -254,6 +254,36 @@ func TestNextflowRunTaskDeclaresS3IO(t *testing.T) {
 	}
 }
 
+// TestNextflowPrefersRunnerS3Endpoint pins the container-view S3 endpoint
+// contract: when RunnerEndpoint is set, the runner container must reach S3 via
+// it (the host-loopback Endpoint is unreachable from inside the container),
+// matching the Sprocket runner's behavior.
+func TestNextflowPrefersRunnerS3Endpoint(t *testing.T) {
+	ts, last := captureTask()
+	defer ts.Close()
+
+	cfg := s3cfg()
+	cfg.RunnerEndpoint = "http://host.docker.internal:9000"
+
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, config.TesConfig{Endpoint: ts.URL}, cfg)
+	if err := r.Setup(); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	req := wes.RunRequest{
+		WorkflowType:        "nextflow",
+		WorkflowTypeVersion: "1.0",
+		WorkflowUrl:         "s3://funnel/pipeline",
+	}
+	if id, _ := r.RunTask(req); id == "" {
+		t.Fatal("RunTask returned empty id")
+	}
+
+	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
+	if env["NXF_S3_ENDPOINT"] != "http://host.docker.internal:9000" {
+		t.Errorf("NXF_S3_ENDPOINT = %v, want the RunnerEndpoint http://host.docker.internal:9000", env["NXF_S3_ENDPOINT"])
+	}
+}
+
 func TestNextflowRunTaskNoS3OutputWithoutRunID(t *testing.T) {
 	ts, last := captureTask()
 	defer ts.Close()

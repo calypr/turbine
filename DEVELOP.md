@@ -197,8 +197,9 @@ up **#8** opportunistically.
 3. **`tes.config.tpl`** (engine runners only) — single source of truth for TES executor
    wiring; `{{...}}` placeholders substituted by the entrypoint at runtime.
 4. **`test/test-runner.py`** — the local end-to-end harness. It starts S2, Funnel,
-   and Turbine, uploads the workflow and input, submits a WES run, and verifies
-   the resulting S3 checksums.
+   and Turbine, then runs every `test/*/test_config.yaml` (or a single named one):
+   each config declares the workflow to stage into S3, the inputs to submit, and
+   the outputs to verify under the run's S3 output dir.
 5. **`test/`** — a minimal smoke pipeline used by the local test.
 6. **`README.md`** — the environment contract (full variable table) and the `tesTask`
    JSON Turbine must emit to launch the runner.
@@ -270,9 +271,12 @@ a mock. Two background services back it:
 > init.
 
 The local end-to-end harness is [`test/test-runner.py`](test/test-runner.py).
-It starts S2, Funnel, and Turbine, uploads the Nextflow workflow and deterministic
-input, submits the WES run, waits for `COMPLETE`, and verifies the three checksum
-objects in the reported S3 output directory.
+It starts S2, Funnel, and Turbine, then runs each `test/*/test_config.yaml`
+(config-driven: `engine`, `workflow_type`, `staging`, `workflow`, `inputs`,
+`outputs`). For each config it stages the workflow and inputs into S3, submits
+the WES run, waits for `COMPLETE`, and verifies the declared outputs exist in
+the reported S3 output directory. `--list` prints the discovered configs; pass a
+name (e.g. `nextflow-checksum`) to run a single one.
 
 ```mermaid
 sequenceDiagram
@@ -333,12 +337,12 @@ curl -s http://127.0.0.1:8000/ga4gh/tes/v1/service-info   # Funnel service-info
 
 Submit a Nextflow Job
 ```bash
-./test/test-runner.py submit nextflow
+./test/test-runner.py submit nextflow-checksum
 ```
 
 Submit a Sprocket Job
 ```bash
-./test/test-runner.py submit spocket
+./test/test-runner.py submit sprocket-checksum
 ```
 
 

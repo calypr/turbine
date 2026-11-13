@@ -184,7 +184,14 @@ func (r *NextflowRunner) buildTask(task wes.RunRequest) tesclient.Task {
 		if region == "" {
 			region = "us-east-1"
 		}
-		env["NXF_S3_ENDPOINT"] = r.S3.Endpoint
+		// The runner container reaches S3 via the container-view address
+		// (RunnerEndpoint, e.g. host.docker.internal); fall back to the host
+		// Endpoint when the runner endpoint is unset. Mirrors the Sprocket runner.
+		if r.S3.RunnerEndpoint != "" {
+			env["NXF_S3_ENDPOINT"] = r.S3.RunnerEndpoint
+		} else {
+			env["NXF_S3_ENDPOINT"] = r.S3.Endpoint
+		}
 		env["NXF_S3_ACCESS_KEY"] = r.S3.AccessKey
 		env["NXF_S3_SECRET_KEY"] = r.S3.SecretKey
 		env["NXF_S3_REGION"] = region
