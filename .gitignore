@@ -8,6 +8,9 @@
 
 # Runner end-to-end test scratch dirs (make runner-*; created under the workspace)
 /.runner-test/
+/.test-runner/
+/.turbine/
+/runners/
 
 # Native Funnel install dir (make funnel / runner tests; holds the fetched binary)
 /.funnel/

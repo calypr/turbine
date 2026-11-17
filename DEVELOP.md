@@ -258,17 +258,17 @@ a mock. Two background services back it:
   server) — lets runners exercise `s3://` inputs/outputs locally with no AWS account.
    Managed by `python3 test/test-runner.py s2` and the `make s2-*` targets.
 
-> **Gotcha — S2 needs a local patch.** It tracks `mojatter/s2` mainline (the
+> **Gotcha — pin S2 at v0.33.0+.** It tracks `mojatter/s2` mainline (the
 > SigV4 `Authorization` header-parsing bug that used to require a fork is fixed
-> upstream as of `mojatter/s2#204`), but mainline still rejects S3 "directory
+> upstream as of `mojatter/s2#204`). Older releases refused S3 "directory
 > marker" keys (an object whose key ends in `/`, e.g. the zero-byte "folder"
 > object Nextflow's `nf-amazon` S3 provider PUTs for an `s3://` work dir) with
-> `400 invalid name` — a deliberate upstream design choice, not a bug they've
-> fixed. `test/test-runner.py`'s `s2 ensure` applies
-> [`test/s2-dirmarker-fix.patch`](test/s2-dirmarker-fix.patch) automatically
-> after checkout to restore that compatibility locally. **Do not remove this
-> patch step** — without it, any S3-backed Nextflow work dir fails at session
-> init.
+> `400 invalid name` — a deliberate upstream design choice (see `mojatter/s2#275`).
+> That was fixed upstream in **v0.33.0** ([`mojatter/s2#531`](https://github.com/mojatter/s2/pull/531)),
+> which accepts trailing-slash keys as directory markers. `test/test-runner.py`'s
+> `DEFAULTS["s2_commit"]` pins the version; **keep it at v0.33.0 or newer** —
+> downgrading to ≤v0.32.0 makes any S3-backed Nextflow work dir fail at session
+> init. No local patch is needed at v0.33.0.
 
 The local end-to-end harness is [`test/test-runner.py`](test/test-runner.py).
 It starts S2, Funnel, and Turbine, then runs each `test/*/test_config.yaml`
@@ -394,7 +394,7 @@ make s2-clean           # stop S2 + remove .s2
    `FUNNEL_WORKDIR` (`$(PWD)/.funnel`), `FUNNEL_HOST`/`FUNNEL_HTTP_PORT`/`FUNNEL_RPC_PORT`.
 - S3/S2: `S3_ENABLED` (`1`; set `0` for pure local storage), `S2_PORT` (`9000`),
    `S2_USER`/`S2_PASSWORD` (`s2user`/`s2pass`), `S2_BUCKET` (`funnel`),
-   `S2_REPO`/`S2_COMMIT` (pinned fork — see gotcha above).
+   `S2_REPO`/`S2_COMMIT` (mainline, pinned at v0.33.0+ — see gotcha above).
 
 ---
 

@@ -66,6 +66,10 @@ if ! mkdir -p "$SPROCKET_SCRATCH" 2>/dev/null; then
 fi
 export TMPDIR="$SPROCKET_SCRATCH/tmp"
 mkdir -p "$TMPDIR"
+# Sprocket (rust) places the WDL-engine download cache under XDG_CACHE_HOME
+# (defaulting to ~/.cache, which is not writable in the read-only container).
+export XDG_CACHE_HOME="$SPROCKET_SCRATCH/cache"
+mkdir -p "$XDG_CACHE_HOME"
 
 # --- AWS SDK env (non-secret reachability only) ----------------------------
 # Sprocket's TOML config carries no S3 endpoint; a non-AWS endpoint is

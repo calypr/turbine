@@ -284,6 +284,34 @@ func TestNextflowPrefersRunnerS3Endpoint(t *testing.T) {
 	}
 }
 
+// TestNextflowPrefersRunnerTesEndpoint pins the container-view TES endpoint
+// contract: when RunnerEndpoint is set, the executor must submit nested TES
+// tasks to it (the host-loopback Endpoint is unreachable from inside the
+// container), matching the Sprocket runner's behavior.
+func TestNextflowPrefersRunnerTesEndpoint(t *testing.T) {
+	ts, last := captureTask()
+	defer ts.Close()
+
+	cfg := config.TesConfig{Endpoint: ts.URL, RunnerEndpoint: "http://host.docker.internal:8000"}
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, cfg, s3cfg())
+	if err := r.Setup(); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+	req := wes.RunRequest{
+		WorkflowType:        "nextflow",
+		WorkflowTypeVersion: "1.0",
+		WorkflowUrl:         "s3://funnel/pipeline",
+	}
+	if id, _ := r.RunTask(req); id == "" {
+		t.Fatal("RunTask returned empty id")
+	}
+
+	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
+	if env["TES_ENDPOINT"] != "http://host.docker.internal:8000" {
+		t.Errorf("TES_ENDPOINT = %v, want the RunnerEndpoint http://host.docker.internal:8000", env["TES_ENDPOINT"])
+	}
+}
+
 func TestNextflowRunTaskNoS3OutputWithoutRunID(t *testing.T) {
 	ts, last := captureTask()
 	defer ts.Close()

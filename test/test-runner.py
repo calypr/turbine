@@ -136,7 +136,7 @@ DEFAULTS: Dict[str, Any] = {
     "workdir": str(DEFAULT_WORKDIR),
     "s2_workdir": os.environ.get("S2_WORKDIR", str(REPO_ROOT / ".s2")),
     "s2_repo": os.environ.get("S2_REPO", "https://github.com/mojatter/s2"),
-    "s2_commit": os.environ.get("S2_COMMIT", "v0.29.0"),
+    "s2_commit": os.environ.get("S2_COMMIT", "v0.33.0"),
     "s2_src": os.environ.get("S2_SRC", ""),
     "s2_build": os.environ.get("S2_BUILD", ""),
     "s2_console": os.environ.get("S2_CONSOLE", "0") == "1",
@@ -1265,7 +1265,9 @@ def poll_run(args: argparse.Namespace, run_id: str) -> str:
 
 
 def read_log_dir(args: argparse.Namespace, run_id: str) -> str:
-    url = f"http://127.0.0.1:{args.turbine_port}/ga4gh/wes/v1/runs/{run_id}/log"
+    # WES 1.1.0: GET /runs/{run_id} returns the run object (including the
+    # output dir); there is no separate /runs/{run_id}/log endpoint.
+    url = f"http://127.0.0.1:{args.turbine_port}/ga4gh/wes/v1/runs/{run_id}"
     with request.urlopen(url, timeout=20) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
     outs = payload.get("outputs") or {}
@@ -1273,7 +1275,7 @@ def read_log_dir(args: argparse.Namespace, run_id: str) -> str:
 
 
 def _s3_client(args: argparse.Namespace):
-    """A boto3 S3 client pointed at the harness S2 server (runner-side endpoint)."""
+    """A boto3 S3 client pointed at the harness S2 server (host-side endpoint)."""
     try:
         import boto3  # type: ignore
         from botocore.config import Config  # type: ignore
@@ -1282,7 +1284,7 @@ def _s3_client(args: argparse.Namespace):
 
     endpoint = args.host_s3_endpoint
     if endpoint == "auto":
-        endpoint = f"http://{NETWORK['s2_runner_host']}:{args.s2_port}"
+        endpoint = f"http://{NETWORK['s2_host']}:{args.s2_port}"
     return boto3.client(
         "s3",
         endpoint_url=endpoint,

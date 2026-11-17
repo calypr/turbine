@@ -61,6 +61,8 @@ type NextflowRunner struct {
 	Image string
 	// TesEndpoint is the Funnel/TES URL the task's executor talks to.
 	TesEndpoint string
+	// TesRunnerEndpoint is the TES server address from the runner's perspective.
+	TesRunnerEndpoint string
 	// S3 carries the credentials/endpoint the runner uses to resolve s3://
 	// workflow URLs and inputs. Zero value (empty AccessKey) means no S3.
 	S3 config.S3Config
@@ -75,11 +77,12 @@ type NextflowRunner struct {
 // in runner_images/nextflow/entrypoint.sh).
 func NewNextflowRunner(conf config.NextflowConfig, tes config.TesConfig, s3 config.S3Config) *NextflowRunner {
 	return &NextflowRunner{
-		VersionString: "latest",
-		Image:         conf.Image,
-		TesEndpoint:   tes.Endpoint,
-		S3:            s3,
-		tes:           tesclient.NewClient(tes.Endpoint),
+		VersionString:     "latest",
+		Image:             conf.Image,
+		TesEndpoint:       tes.Endpoint,
+		TesRunnerEndpoint: tes.RunnerEndpoint,
+		S3:                s3,
+		tes:               tesclient.NewClient(tes.Endpoint),
 	}
 }
 
@@ -167,6 +170,11 @@ func (r *NextflowRunner) buildTask(task wes.RunRequest) tesclient.Task {
 		"WORKFLOW_URL":      workflowPath,
 		"NXF_LOCAL_SCRATCH": ContainerScratchPath,
 		"NXF_OUT":           ContainerOutPath,
+	}
+	// The Nextflow executor talks to TES from inside its container, so prefer
+	// the container-view address (RunnerEndpoint, e.g. host.docker.internal).
+	if r.TesRunnerEndpoint != "" {
+		env["TES_ENDPOINT"] = r.TesRunnerEndpoint
 	}
 	// Nextflow's own -work-dir. An s3:// work dir is required for any workflow
 	// whose nf-ga4gh-dispatched nested TES tasks must be resolvable by Funnel
