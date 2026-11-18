@@ -142,7 +142,7 @@ DEFAULTS: Dict[str, Any] = {
     "s2_console": os.environ.get("S2_CONSOLE", "0") == "1",
     "funnel_workdir": os.environ.get("FUNNEL_WORKDIR", str(REPO_ROOT / ".funnel")),
     "funnel_repo": os.environ.get("FUNNEL_REPO", "https://github.com/calypr/funnel"),
-    "funnel_commit": os.environ.get("FUNNEL_COMMIT", "v0.11.14"),
+    "funnel_commit": os.environ.get("FUNNEL_COMMIT", "v0.12.3"),
     "funnel_src": os.environ.get("FUNNEL_SRC", ""),
     "funnel_build": os.environ.get("FUNNEL_BUILD", ""),
     "funnel_fetch": os.environ.get("FUNNEL_GET", "fetch"),
