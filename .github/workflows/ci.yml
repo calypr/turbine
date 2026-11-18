@@ -69,6 +69,16 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+          cache: pip
+          cache-dependency-path: test/requirements.txt
+
+      - name: Install test-runner dependencies
+        run: python3 -m pip install -r test/requirements.txt
+
       - name: Build
         run: make build
 
@@ -80,9 +90,9 @@ jobs:
           make runner-echo
           make runner-echo-local
 
-      - name: Nextflow runner conformance
+      - name: Workflow runner conformance
         run: |
-          make s2
-          make funnel
-          make runner-nextflow
-          make runner-nextflow-local
+          python3 test/test-runner.py s2 ensure
+          python3 test/test-runner.py funnel ensure
+          make runner-images
+          python3 test/test-runner.py test
