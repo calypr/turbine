@@ -1,5 +1,24 @@
 # Turbine
 
+<p align="center">
+  <img src="docs/turbine-logo.png" alt="Turbine logo" width="280">
+</p>
+
+<p align="center">
+  <a href="https://github.com/calypr/turbine/actions/workflows/ci.yml">
+    <img src="https://img.shields.io/github/actions/workflow/status/calypr/turbine/ci.yml?branch=main&amp;label=CI&amp;logo=github" alt="CI status">
+  </a>
+  <a href="https://github.com/calypr/turbine/releases">
+    <img src="https://img.shields.io/badge/version-development-orange" alt="Project version: development">
+  </a>
+  <a href="https://go.dev/doc/go1.25">
+    <img src="https://img.shields.io/badge/Go-1.25-00ADD8?logo=go&amp;logoColor=white" alt="Go 1.25">
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT">
+  </a>
+</p>
+
 Turbine is a [GA4GH Workflow Execution Service (WES)
 v1.1.0](https://ga4gh.github.io/workflow-execution-service-schemas/) server for
 submitting and tracking workflows. It provides a common HTTP and CLI interface
@@ -200,3 +219,7 @@ the runner tests and for regenerating the OpenAPI bindings.
 
 See [DEVELOP.md](DEVELOP.md) for architecture, runner contracts, configuration
 internals, the Funnel/S2 harness, code generation, and the roadmap.
+
+## License
+
+Turbine is available under the [MIT License](LICENSE).
