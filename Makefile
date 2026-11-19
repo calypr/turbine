@@ -428,7 +428,7 @@ RUNNER_SPROCKET_DIR ?= runner_images/sprocket
 RUNNER_SPROCKET_IMAGE ?= quay.io/calypr/turbine-sprocket
 RUNNER_SPROCKET_TAG ?= local
 RUNNER_SPROCKET_BASE ?= ghcr.io/stjude-rust-labs/sprocket
-RUNNER_SPROCKET_VERSION ?= v0.31.0
+RUNNER_SPROCKET_VERSION ?= v0.34.1
 
 .PHONY: runner-sprocket
 runner-sprocket:

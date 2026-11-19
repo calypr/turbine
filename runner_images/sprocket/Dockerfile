@@ -13,7 +13,7 @@
 # See runner_images/sprocket/README.md for the full environment contract.
 
 ARG BASE_IMAGE=ghcr.io/stjude-rust-labs/sprocket
-ARG SPROCKET_VERSION=v0.31.0
+ARG SPROCKET_VERSION=v0.34.1
 FROM ${BASE_IMAGE}:${SPROCKET_VERSION}
 
 # The base image is alpine-based and ships the `sprocket` binary on PATH with

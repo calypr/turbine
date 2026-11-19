@@ -40,7 +40,7 @@ make runner-sprocket
 # equivalent:
 #   docker build \
 #     --build-arg BASE_IMAGE=ghcr.io/stjude-rust-labs/sprocket \
-#     --build-arg SPROCKET_VERSION=v0.31.0 \
+#     --build-arg SPROCKET_VERSION=v0.34.1 \
 #     -t quay.io/calypr/turbine-sprocket:local runner_images/sprocket
 ```
 
@@ -49,7 +49,7 @@ Build args:
 | Arg                | Default                                 | Description                            |
 | ------------------ | --------------------------------------- | -------------------------------------- |
 | `BASE_IMAGE`       | `ghcr.io/stjude-rust-labs/sprocket`     | Base Sprocket image repository         |
-| `SPROCKET_VERSION` | `v0.31.0`                               | Sprocket version tag on the base image |
+| `SPROCKET_VERSION` | `v0.34.1`                               | Sprocket version tag on the base image |
 
 The image is built **FROM the official Sprocket image**, so the `sprocket`
 binary is already on `PATH` at `/opt/sprocket/bin/sprocket`. The only thing the
@@ -97,7 +97,7 @@ into the TES task's `env`; the entrypoint consumes it. The S3 credentials are
 | `SPROCKET_INPUTS_PATH`  | no       | —                       | Container path of the rendered `inputs.json` (mounted S3 input), passed to Sprocket as `@<path>`. Absent => no inputs |
 | `SPROCKET_OUTPUT_DIR`   | no       | `/turbine/outputs`      | Directory for Sprocket `--output-dir` (local artifacts; TES outputs are the source of truth)         |
 | `SPROCKET_SCRATCH`      | no       | `/turbine/scratch`      | Working scratch dir (Sprocket cwd + `TMPDIR`)                                                         |
-| `SPROCKET_S3_ENDPOINT`  | no       | —                       | S3-compatible endpoint (e.g. `http://s2:8000`). Non-secret. Exported as `AWS_ENDPOINT_URL` so Sprocket's S3 client targets it instead of AWS |
+| `SPROCKET_S3_ENDPOINT`  | no       | —                       | S3-compatible endpoint (e.g. `http://s2:8000`). Non-secret. Passed to Sprocket's `--aws-endpoint-url` option |
 | `SPROCKET_S3_REGION`    | no       | `us-east-1`             | S3 region. Non-secret. Exported as `AWS_DEFAULT_REGION`                                               |
 | `WORKFLOW_REVISION`     | no       | —                       | *(currently informational — Sprocket resolves the workflow by `WORKFLOW_URL`)*                        |
 | `DEBUG`                 | no       | —                       | Set (any value) to add Sprocket `-vv` verbosity                                                       |
@@ -113,10 +113,8 @@ configured — without them there is no place to upload the config/params, and
 
 1. Validates `WORKFLOW_URL` and that `SPROCKET_CONFIG_PATH` exists (it is a
    mounted S3 input); if `SPROCKET_INPUTS_PATH` is set, validates it exists too.
-2. Exports the non-secret AWS SDK env vars `AWS_ENDPOINT_URL` (from
-   `SPROCKET_S3_ENDPOINT`) and `AWS_DEFAULT_REGION` (from `SPROCKET_S3_REGION`)
-   so Sprocket's `cloud_copy`-based S3 client reaches the configured endpoint.
-   (Sprocket's TOML has no endpoint field, so this MUST come via env.)
+2. Passes `SPROCKET_S3_ENDPOINT` to Sprocket's `--aws-endpoint-url` option and
+   exports `AWS_DEFAULT_REGION` from `SPROCKET_S3_REGION` for S2/MinIO access.
 3. Runs, using the mounted config and (if present) inputs:
 
    ```bash
@@ -150,19 +148,11 @@ access_key_id     = "<access key id>"
 secret_access_key = "<secret access key>"
 ```
 
-### Non-AWS S3 endpoint: best-effort, needs integration validation
+### Non-AWS S3 endpoint
 
-Sprocket's TOML config has **no endpoint field** (`S3StorageConfig` is only
-`region` + `auth`); it builds its S3 client from `config.storage.s3` via
-`cloud_copy`. The only route to a non-AWS S3 endpoint (S2 / Funnel / MinIO)
-is the standard AWS SDK environment variables, which the entrypoint exports —
-notably `AWS_ENDPOINT_URL`.
-
-> **Open risk:** the `AWS_ENDPOINT_URL` approach is the documented best-effort
-> mechanism but has **not been verified** against Sprocket's actual
-> `cloud_copy` S3 code path (whether it honors the env endpoint over the
-> configured `region`/auth). Validate this with an end-to-end run against a
-> local S2/Funnel S3 before relying on it.
+The runner image uses Sprocket v0.34.1, which supports the `--aws-endpoint-url`
+option. The entrypoint passes `SPROCKET_S3_ENDPOINT` through this option so
+Sprocket's WDL S3 inputs and outputs can use S2/MinIO instead of AWS.
 
 ## Local end-to-end test
 

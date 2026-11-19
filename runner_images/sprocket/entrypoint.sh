@@ -27,10 +27,8 @@
 #     SPROCKET_OUTPUT_DIR  Top-level output dir (default /turbine/outputs).
 #     SPROCKET_SCRATCH     rw scratch dir for cwd + TMPDIR (default
 #                          /turbine/scratch).
-#     SPROCKET_S3_ENDPOINT S3 endpoint (non-secret); exported as
-#                          AWS_ENDPOINT_URL so Sprocket's S3 client reaches a
-#                          non-AWS endpoint (S2/MinIO). Sprocket's TOML has no
-#                          endpoint field, so this MUST come via env.
+#     SPROCKET_S3_ENDPOINT S3 endpoint (non-secret); passed to Sprocket as
+#                          --aws-endpoint-url to reach non-AWS S3 (S2/MinIO).
 #     SPROCKET_S3_REGION   S3 region (non-secret); exported as
 #                          AWS_DEFAULT_REGION. Defaults to us-east-1.
 #     DEBUG                Non-empty => verbose Sprocket logging (-vv).
@@ -72,12 +70,6 @@ export XDG_CACHE_HOME="$SPROCKET_SCRATCH/cache"
 mkdir -p "$XDG_CACHE_HOME"
 
 # --- AWS SDK env (non-secret reachability only) ----------------------------
-# Sprocket's TOML config carries no S3 endpoint; a non-AWS endpoint is
-# reachable only via the standard AWS SDK env vars. These are non-secret
-# (endpoint + region); the actual credentials live in the config file.
-if [ -n "${SPROCKET_S3_ENDPOINT:-}" ]; then
-  export AWS_ENDPOINT_URL="$SPROCKET_S3_ENDPOINT"
-fi
 if [ -n "${SPROCKET_S3_REGION:-}" ]; then
   export AWS_DEFAULT_REGION="$SPROCKET_S3_REGION"
 fi
@@ -114,34 +106,36 @@ fi
 # writable location.
 cd "$SPROCKET_SCRATCH"
 
+set -- sprocket run "$WORKFLOW_URL" \
+  --config "$SPROCKET_CONFIG_PATH" \
+  --skip-config-search \
+  --output-dir "$SPROCKET_OUTPUT_DIR"
+if [ -n "${SPROCKET_S3_ENDPOINT:-}" ]; then
+  set -- "$@" --aws-endpoint-url "$SPROCKET_S3_ENDPOINT"
+fi
+if [ -n "$VERBOSE" ]; then
+  set -- "$@" "$VERBOSE"
+fi
+if [ -n "$INPUTS_ARG" ]; then
+  set -- "$@" "$INPUTS_ARG"
+fi
+
 # Disable errexit just around the invocation so we can report the exit code,
 # then restore it.
 set +e
-if [ -n "$INPUTS_ARG" ]; then
-  set -x
-  sprocket run "$WORKFLOW_URL" \
-    --config "$SPROCKET_CONFIG_PATH" \
-    --skip-config-search \
-    --output-dir "$SPROCKET_OUTPUT_DIR" \
-    ${VERBOSE} \
-    "$INPUTS_ARG"
-  rc=$?
-  set +x
-else
-  set -x
-  sprocket run "$WORKFLOW_URL" \
-    --config "$SPROCKET_CONFIG_PATH" \
-    --skip-config-search \
-    --output-dir "$SPROCKET_OUTPUT_DIR" \
-    ${VERBOSE}
-  rc=$?
-  set +x
-fi
+set -x
+"$@"
+rc=$?
+set +x
 set -e
 
 if [ "$rc" -ne 0 ]; then
   err "sprocket run exited with status $rc"
   exit "$rc"
+fi
+
+if [ -d "$SPROCKET_OUTPUT_DIR" ]; then
+  chmod -R a+rX "$SPROCKET_OUTPUT_DIR"
 fi
 
 log "sprocket run completed successfully"
