@@ -1,0 +1,29 @@
+
+
+# Sprocket checksum workflow: exercises the Sprocket runner end-to-end
+# (staging -> WES submit -> poll -> output verification).
+engine: sprocket
+workflow_type: wdl
+workflow_type_version: "1.3"
+
+# Local files to stage into S3 (resolved relative to this file's directory).
+staging:
+  - file: hello_world.wdl
+    dest: s3://funnel/pipeline/hello_world.wdl
+  - file: input_test_file.txt
+    dest: s3://funnel/sprocket-runs/inputs/input_test_file.txt
+
+# The workflow to submit (must match one of the staging dests).
+workflow: s3://funnel/pipeline/hello_world.wdl
+
+# WES workflow_params: the ChecksumWorkflow.input_file File param.
+inputs:
+  ChecksumWorkflow.input_file: "s3://funnel/sprocket-runs/inputs/input_test_file.txt"
+
+# Expected output FILENAMES that must exist somewhere under the run's output
+# dir. Matching is by basename/trailing path, so this also covers Sprocket
+# nesting its `outputs.json` under a generated `runs/<name>/` segment. The
+# WDL emits a single `String file_hash` output, which Sprocket materializes
+# into `outputs.json`.
+outputs:
+  - outputs.json

@@ -1,0 +1,26 @@
+# Nextflow checksum pipeline: exercises the Nextflow runner end-to-end
+# (staging -> WES submit -> poll -> output verification).
+engine: nextflow
+workflow_type: nextflow
+workflow_type_version: "1.0"
+
+# Local files to stage into S3 (resolved relative to this file's directory).
+staging:
+  - file: main.nf
+    dest: s3://funnel/pipeline/main.nf
+  - file: input.txt
+    dest: s3://funnel/pipeline/input.txt
+
+# The workflow to submit (must match one of the staging dests).
+workflow: s3://funnel/pipeline/main.nf
+
+# WES workflow_params: the `params.file` the pipeline checksums.
+inputs:
+  file: "s3://funnel/pipeline/input.txt"
+
+# Expected output FILENAMES relative to the run's output dir that must exist.
+# The CHECKSUM process publishDir's these into the output dir (NXF_OUT).
+outputs:
+  - checksums.md5
+  - checksums.sha1
+  - checksums.sha256

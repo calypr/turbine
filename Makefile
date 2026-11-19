@@ -8,6 +8,9 @@ MKDOCS_IMAGE ?= squidfunk/mkdocs-material:latest
 OPENAPI_DIR ?= apigen/openapi
 CODEGEN_CONFIG_DIR ?= apigen/codegen
 
+# Path to the GA4GH schemas git submodule (the canonical OpenAPI source of truth).
+SCHEMAS_SUBMODULE ?= ga4gh/workflow-execution-service-schemas
+
 AUTO_INIT_SUBMODULE ?= 0
 GOCACHE ?= $(PWD)/.gocache
 REMOTE ?= origin
@@ -16,8 +19,6 @@ DRY_RUN ?= 0
 RUN_TESTS ?= 1
 APIGEN_TAG_PREFIX ?= apigen
 CLIENT_TAG_PREFIX ?= client
-
-CODEGEN_CONFIG_DIR ?= apigen/codegen
 
 OAPI_WES_FIBER_CONFIG ?= $(CODEGEN_CONFIG_DIR)/oapi-wes.yaml
 CLIENT_OAPI_WES_CONFIG ?= $(CODEGEN_CONFIG_DIR)/client-oapi-wes.yaml
@@ -106,6 +107,18 @@ gen-client:
 test:
 	GOCACHE="$(GOCACHE)" go clean -testcache
 	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test -v ./...
+
+.PHONY: test-runner
+test-runner:
+	@python3 test/test-runner.py test $(ARGS)
+
+.PHONY: test-runner-launch
+test-runner-launch:
+	@python3 test/test-runner.py launch $(ARGS)
+
+.PHONY: test-runner-stop
+test-runner-stop:
+	@python3 test/test-runner.py stop $(ARGS)
 
 .PHONY: test-unit
 test-unit:
@@ -206,7 +219,9 @@ release-check-clean-apigen:
 .PHONY: release-check-clean-client
 release-check-clean-client:
 	@set -euo pipefail; \
-	dirty="$$(git status --porcelain -- client)"; \
+	# The client bindings live in apigen/client (no separate Go module), so scope the
+	# clean-tree check to that directory.
+	dirty="$$(git status --porcelain -- apigen/client)"; \
 	if [[ -n "$$dirty" ]]; then \
 	  if [[ "$(DRY_RUN)" == "1" ]]; then \
 	    echo "WARN: client tree is dirty (dry run continuing)"; \
@@ -261,8 +276,8 @@ release-test-client:
 	  echo "Skipping client tests (RUN_TESTS=$(RUN_TESTS))"; \
 	  exit 0; \
 	fi; \
-	cd client; \
-	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test ./...
+	# Client bindings live in apigen/client within the root module.
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test ./apigen/client/...
 
 .PHONY: release-apigen
 release-apigen: release-check-clean-apigen release-check-apigen-tag release-test-apigen
@@ -300,3 +315,142 @@ build-gen3-auth-plugin:
 
 .PHONY: build-plugins
 build-plugins: build-local-auth-plugin build-gen3-auth-plugin
+
+# =============================================================================
+# Workflow runners
+#
+# The Nextflow runner image runs a Nextflow pipeline through the GA4GH TES
+# executor (nf-ga4gh plugin) against a TES endpoint (typically Funnel). See
+# runner_images/nextflow/README.md for the full environment contract.
+# =============================================================================
+RUNNER_NF_DIR ?= runner_images/nextflow
+RUNNER_NF_IMAGE ?= quay.io/calypr/turbine-nextflow
+RUNNER_NF_TAG ?= local
+RUNNER_NF_BASE ?= nextflow/nextflow
+RUNNER_NF_VERSION ?= 25.10.0
+RUNNER_TEST_WORKSPACE ?= $(PWD)/.runner-test
+
+.PHONY: runner-nextflow
+runner-nextflow:
+	@set -euo pipefail; \
+	if ! command -v docker >/dev/null 2>&1; then \
+	  echo "ERROR: docker is required for 'make runner-nextflow'."; \
+	  exit 1; \
+	fi; \
+	echo "Building Nextflow runner image $(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG) (base $(RUNNER_NF_BASE):$(RUNNER_NF_VERSION))..."; \
+	docker build \
+	  --build-arg BASE_IMAGE="$(RUNNER_NF_BASE)" \
+	  --build-arg NEXTFLOW_VERSION="$(RUNNER_NF_VERSION)" \
+	  -t "$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" \
+	  "$(RUNNER_NF_DIR)"; \
+	echo "Built $(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)"
+
+# End-to-end test: the runner pulls a Nextflow pipeline (s3://) and its input
+# file (s3://) from the local S2 S3 server, runs the checksum pipeline through
+# the TES executor against local Funnel, and asserts the emitted checksums match
+# the precomputed digests of the uploaded input. The image is built on demand
+# (rebuild it with 'make runner-nextflow' after changing the Dockerfile/entrypoint).
+.PHONY: runner-nextflow-local
+runner-nextflow-local:
+	@set -euo pipefail; \
+	if ! docker image inspect "$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" >/dev/null 2>&1; then \
+	  $(MAKE) runner-nextflow; \
+	fi; \
+	echo "Running Nextflow runner end-to-end (S3 pipeline + input) against a local Funnel TES server..."; \
+	python3 test/test-runner.py \
+	  --runner-image "$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" \
+	  --workdir "$(RUNNER_TEST_WORKSPACE)" \
+	  test nextflow-checksum
+
+.PHONY: runner-nextflow-clean
+runner-nextflow-clean:
+	@set -euo pipefail; \
+	echo "Cleaning Nextflow runner artifacts..."; \
+	docker image rm "$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" >/dev/null 2>&1 || true; \
+	rm -rf "$(RUNNER_TEST_WORKSPACE)"; \
+	docker rm -f turbine-runner-nextflow-test >/dev/null 2>&1 || true; \
+	echo "Cleaned runner image, test workspace, and any test container"
+
+# =============================================================================
+# Echo runner
+#
+# A trivial, dependency-free runner for client/API testing. It does NOT run a
+# workflow engine or talk to a TES/Funnel backend: it simply echoes back the
+# inputs it was handed (workflow type, engine, params, tags) to its output dir
+# and exits. It is the reference "no-op executor" for exercising the request
+# submission / status polling / output retrieval plumbing. See
+# runner_images/echo/README.md for the full environment contract.
+# =============================================================================
+RUNNER_ECHO_DIR ?= runner_images/echo
+RUNNER_ECHO_IMAGE ?= quay.io/calypr/turbine-echo
+RUNNER_ECHO_TAG ?= local
+RUNNER_ECHO_BASE ?= alpine:3.20
+
+.PHONY: runner-echo
+runner-echo:
+	@set -euo pipefail; \
+	if ! command -v docker >/dev/null 2>&1; then \
+	  echo "ERROR: docker is required for 'make runner-echo'."; \
+	  exit 1; \
+	fi; \
+	echo "Building echo runner image $(RUNNER_ECHO_IMAGE):$(RUNNER_ECHO_TAG) (base $(RUNNER_ECHO_BASE))..."; \
+	docker build \
+	   --build-arg BASE_IMAGE="$(RUNNER_ECHO_BASE)" \
+	   -t "$(RUNNER_ECHO_IMAGE):$(RUNNER_ECHO_TAG)" \
+	   "$(RUNNER_ECHO_DIR)"; \
+	echo "Built $(RUNNER_ECHO_IMAGE):$(RUNNER_ECHO_TAG)"
+
+.PHONY: runner-echo-local
+runner-echo-local:
+	@set -euo pipefail; \
+	echo "Running echo runner end-to-end (direct docker run, no Funnel)..."; \
+	RUNNER_IMAGE="$(RUNNER_ECHO_IMAGE):$(RUNNER_ECHO_TAG)" \
+	bash "$(RUNNER_ECHO_DIR)/local-test.sh"
+
+.PHONY: runner-echo-clean
+runner-echo-clean:
+	@set -euo pipefail; \
+	echo "Cleaning echo runner artifacts..."; \
+	docker image rm "$(RUNNER_ECHO_IMAGE):$(RUNNER_ECHO_TAG)" >/dev/null 2>&1 || true; \
+	rm -rf "$(RUNNER_TEST_WORKSPACE)"; \
+	echo "Cleaned echo runner image and test workspace"
+
+# =============================================================================
+# Sprocket runner
+#
+# A WDL 1.3 runner built FROM the official Sprocket image. It runs a workflow
+# (fetched by URL at runtime) through Sprocket's TES executor against a TES
+# endpoint (typically Funnel). See runner_images/sprocket/README.md for the full
+# environment contract. Unlike the Nextflow runner, Sprocket natively executes
+# every task step via its TES backend — no per-step plugin is required.
+# =============================================================================
+RUNNER_SPROCKET_DIR ?= runner_images/sprocket
+RUNNER_SPROCKET_IMAGE ?= quay.io/calypr/turbine-sprocket
+RUNNER_SPROCKET_TAG ?= local
+RUNNER_SPROCKET_BASE ?= ghcr.io/stjude-rust-labs/sprocket
+RUNNER_SPROCKET_VERSION ?= v0.34.1
+
+.PHONY: runner-sprocket
+runner-sprocket:
+	@set -euo pipefail; \
+	if ! command -v docker >/dev/null 2>&1; then \
+	  echo "ERROR: docker is required for 'make runner-sprocket'."; \
+	  exit 1; \
+	fi; \
+	echo "Building Sprocket runner image $(RUNNER_SPROCKET_IMAGE):$(RUNNER_SPROCKET_TAG) (base $(RUNNER_SPROCKET_BASE):$(RUNNER_SPROCKET_VERSION))..."; \
+	docker build \
+	  --build-arg BASE_IMAGE="$(RUNNER_SPROCKET_BASE)" \
+	  --build-arg SPROCKET_VERSION="$(RUNNER_SPROCKET_VERSION)" \
+	  -t "$(RUNNER_SPROCKET_IMAGE):$(RUNNER_SPROCKET_TAG)" \
+	  "$(RUNNER_SPROCKET_DIR)"; \
+	echo "Built $(RUNNER_SPROCKET_IMAGE):$(RUNNER_SPROCKET_TAG)"
+
+.PHONY: runner-sprocket-clean
+runner-sprocket-clean:
+	@set -euo pipefail; \
+	echo "Cleaning Sprocket runner artifacts..."; \
+	docker image rm "$(RUNNER_SPROCKET_IMAGE):$(RUNNER_SPROCKET_TAG)" >/dev/null 2>&1 || true; \
+	rm -rf "$(RUNNER_TEST_WORKSPACE)"; \
+	echo "Cleaned runner image and test workspace"
+
+runner-images: runner-echo runner-sprocket runner-nextflow
