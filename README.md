@@ -1,138 +1,202 @@
 # Turbine
 
-Turbine is a Go implementation of the [GA4GH Workflow Execution Service (WES)
-v1.1.0](https://ga4gh.github.io/workflow-execution-service-schemas/) API. It is
-a single Go module that builds one `turbine` binary exposing a Cobra CLI with
-three commands:
+Turbine is a [GA4GH Workflow Execution Service (WES)
+v1.1.0](https://ga4gh.github.io/workflow-execution-service-schemas/) server for
+submitting and tracking workflows. It provides a common HTTP and CLI interface
+in front of workflow engines running on a GA4GH
+[Task Execution Service (TES)](https://ga4gh.github.io/task-execution-schemas/)
+backend such as [Funnel](https://github.com/calypr/funnel).
 
-- **`serve`** — start the in-memory WES server (Fiber v3 + generated strict
-  OpenAPI handlers).
-- **`submit`** — submit a workflow run to a running WES server.
-- **`list`** — list workflow runs from a running WES server.
+Turbine currently has working runners for:
 
-The HTTP surface is generated from the canonical GA4GH OpenAPI spec with
-oapi-codegen; the business logic is a small in-memory store
-(`server/wes_server.go`). There is no persistence or external I/O yet — a
-database-backed store is on the roadmap (see [Develop.md](Develop.md)).
+- **Nextflow**
+- **Sprocket** (WDL 1.3)
 
-Turbine is intended to be a **multi-engine WES front-end**: it dispatches runs
-to a family of pluggable workflow runners (Nextflow today; Snakemake, Sprocket,
-Cromwell, and Galaxy next).
+Snakemake, Cromwell, and Galaxy are planned but do not execute workflows yet.
 
-## Requirements
+## Try Turbine locally
 
-- Go 1.25+ (module declares `go 1.25.0`)
-- Make
-- Docker — only for regenerating codegen (`make gen`); not needed to build or
-  run, since generated bindings are committed.
+The included harness starts a complete local stack:
 
-## Build
-
-```bash
-make build        # produces ./turbine
+```text
+Turbine (WES) -> Funnel (TES) -> Docker runner and task containers
+                         \
+                          -> S2 (local S3-compatible storage)
 ```
 
-## Run the server
+It stages a test workflow in S3, submits it through WES, waits for completion,
+and verifies the output.
+
+### Prerequisites
+
+- Go 1.25 or newer
+- Python 3
+- Make and Git
+- Docker with the daemon running
+- `curl`
+
+On macOS, install the Python packages in a virtual environment:
 
 ```bash
-# Using the binary
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r test/requirements.txt
+```
+
+### Run the Nextflow smoke test
+
+```bash
+make build
+make runner-nextflow
+./test/test-runner.py s2 ensure
+./test/test-runner.py funnel ensure
+make runner-nextflow-local
+```
+
+The first `s2 ensure` and `funnel ensure` calls download/build the local test
+services. Later runs reuse them.
+
+To try Sprocket/WDL instead:
+
+```bash
+make build
+make runner-sprocket
+./test/test-runner.py s2 ensure
+./test/test-runner.py funnel ensure
+./test/test-runner.py test sprocket-checksum
+```
+
+You can run both checked-in workflows after building both runner images:
+
+```bash
+make runner-nextflow
+make runner-sprocket
+make test-runner
+```
+
+List the available smoke tests without starting services:
+
+```bash
+./test/test-runner.py --list
+```
+
+The harness prints the service log paths when something fails. Its work and
+logs are written below `.test-runner/`, while service data is kept below
+`.s2/` and `.funnel/`.
+
+## Use the CLI
+
+Build the binary:
+
+```bash
+make build
+```
+
+Start Turbine:
+
+```bash
 ./turbine serve
-
-# Or via go run
-make serve        # `go run . serve`
 ```
 
-The server listens on port **9080** by default and mounts the WES routes under
+With no config, Turbine provides the WES API and in-memory run storage, but no
+workflow engine is registered. To execute workflows, start it with a config:
+
+```bash
+./turbine serve --config config.yaml
+```
+
+The following example enables Nextflow:
+
+```yaml
+tes:
+  endpoint: http://127.0.0.1:8000
+  runner_endpoint: http://host.docker.internal:8000
+
+s3:
+  access_key: s2user
+  secret_key: s2pass
+  region: us-east-1
+  endpoint: http://127.0.0.1:9000
+  runner_endpoint: http://host.docker.internal:9000
+  output_bucket: funnel
+  output_prefix: turbine
+
+engines:
+  nextflow:
+    nextflow:
+      image: quay.io/calypr/turbine-nextflow:local
+```
+
+`endpoint` is the address Turbine uses on the host. `runner_endpoint` is the
+address a container uses to reach the same service. Keep that distinction in
+mind when using Docker, a remote TES service, or a hosted S3 endpoint.
+
+The server listens on port `9080` and exposes WES at
 `/ga4gh/wes/v1`.
 
-## Submit a workflow
+### Inspect advertised engines
+
+```bash
+./turbine engines
+```
+
+### Submit a workflow
 
 ```bash
 ./turbine submit \
-  --workflow-type CWL \
-  --workflow-type-version v1.2 \
-  --workflow-url https://example.test/workflow.cwl \
-  --workflow-params '{"param":"value"}'
+  --workflow-type nextflow \
+  --workflow-type-version 1.0 \
+  --workflow-engine nextflow \
+  --workflow-url s3://funnel/pipeline/main.nf \
+  --workflow-params '{"file":"s3://funnel/pipeline/input.txt"}'
 ```
 
 `--workflow-type`, `--workflow-type-version`, and `--workflow-url` are
-required. Optional fields: `--workflow-params`, `--tags`,
-`--workflow-engine`, `--workflow-engine-version`,
-`--workflow-engine-parameters`.
+required. The supported values for the first two depend on the selected
+runner.
 
-## List workflow runs
+Submit prints a run ID immediately. List runs to observe their state:
 
 ```bash
 ./turbine list
 ```
 
-## Pointing the CLI at a server
-
-Both `submit` and `list` talk to a server. The base URL is set by the `--server`
-flag (default `http://127.0.0.1:9080`) or the `WES_SERVER_URL` environment
-variable:
+The CLI targets `http://127.0.0.1:9080` by default. Use the persistent
+`--server` flag or `WES_SERVER_URL` for another server:
 
 ```bash
-./turbine --server http://127.0.0.1:9080 list
-# or
+./turbine --server http://wes.example.org:9080 list
 WES_SERVER_URL=http://127.0.0.1:9080 ./turbine list
 ```
 
-## Tests
+## Test or build runner images
+
+Runner images are under [`runner_images/`](runner_images/).
 
 ```bash
-make test         # full, verbose (go test ./...)
-make test-unit    # excludes /cmd/server and /tests/endpoints
+make runner-nextflow
+make runner-nextflow-local
+
+make runner-sprocket
+
+make runner-echo
+make runner-echo-local
 ```
 
-## Regenerating codegen
+The echo image is a small, no-TES executor for checking the container request
+and output contract. It is not registered as a workflow engine by the Turbine
+server.
 
-`make gen` bundles the canonical OpenAPI spec (Redocly) and regenerates both the
-server and client bindings (oapi-codegen). It requires Docker. The generated
-files under `apigen/**/wes.gen.go` are committed and **must stay tracked** — do
-not hand-edit or gitignore them.
+## Run the Go tests
 
 ```bash
-make init-schemas   # ensure the GA4GH schemas submodule is present
-make gen            # bundle spec + regenerate server & client bindings
-make gen-server     # regenerate server bindings only
-make gen-client     # regenerate client bindings only
+make test
 ```
 
-## Workflow runners
+Docker is not required to build Turbine or run its Go tests. It is required for
+the runner tests and for regenerating the OpenAPI bindings.
 
-Turbine runs third-party workflow engines by delegating them to a
-[Funnel](https://github.com/calypr/funnel) (TES) backend: Turbine submits a
-single top-level TES task whose executor is a **runner image**, and that image
-runs the actual engine, dispatching each step back through TES.
+## Developer documentation
 
-The first runner is **Nextflow** ([`runner_images/nextflow/`](runner_images/nextflow/README.md)),
-which runs a pipeline through the GA4GH TES executor via the `nf-ga4gh` plugin.
-
-```bash
-make runner-nextflow            # build the Nextflow runner image
-make runner-nextflow-local      # end-to-end test: local Funnel + smoke pipeline
-make runner-nextflow-clean      # remove image, test workspace, and test containers
-```
-
-The **echo** runner ([`runner_images/echo/`](runner_images/echo/README.md)) is a trivial,
-dependency-free runner for client and API testing: it does not run an engine or
-talk to a TES backend — it just echoes back the inputs it was handed to its
-output directory and exits. It is the reference "no-op executor" for exercising
-the request-submission, status-polling, and output-retrieval plumbing.
-
-```bash
-make runner-echo                 # build the echo runner image
-make runner-echo-local           # run + assert the echoed inputs (direct docker run)
-make runner-echo-clean           # remove image and test workspace
-```
-
-Each runner lives under `runner_images/<engine>/` with its own Dockerfile, entrypoint,
-and README describing its environment contract and the `tesTask` JSON Turbine
-must emit to launch it.
-
-## Developer guide
-
-See [DEVELOP.md](DEVELOP.md) for the codebase overview (project layout), the
-outstanding development tasks / roadmap, and how to run the funnel/s2 test
-framework. [AGENTS.md](AGENTS.md) is a short pointer to it.
+See [DEVELOP.md](DEVELOP.md) for architecture, runner contracts, configuration
+internals, the Funnel/S2 harness, code generation, and the roadmap.

@@ -156,17 +156,16 @@ Sprocket's WDL S3 inputs and outputs can use S2/MinIO instead of AWS.
 
 ## Local end-to-end test
 
-A smoke workflow is included at
-[`test/hello_world.wdl`](test/hello_world.wdl) (a WDL 1.3 `hello_world`
-workflow with no inputs). A full local S3 + Funnel harness for Sprocket is the
-natural next step: [`test/test-runner.py`](../../test/test-runner.py) is
-currently Nextflow-specific (checksum pipeline + digest assertions), so a
-Sprocket variant would extend that harness to submit the Sprocket runner image,
-upload `hello_world.wdl` to local S2, and assert the emitted
-`output.txt` matches "Hello World from Sprocket".
+The checked-in Sprocket case is
+[`test/sprocket-checksum/test_config.yaml`](../../test/sprocket-checksum/test_config.yaml).
+It stages a WDL workflow and input file in S2, submits the Sprocket runner
+through Turbine and Funnel, and verifies the generated `outputs.json`.
 
 ```bash
 make runner-sprocket          # build the image
+./test/test-runner.py s2 ensure
+./test/test-runner.py funnel ensure
+./test/test-runner.py test sprocket-checksum
 make runner-sprocket-clean    # remove the image and test workspace
 ```
 

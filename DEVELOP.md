@@ -27,8 +27,8 @@ backend; it renders the `sprocket.toml` + workflow params, uploads them to the
 run's S3 work dir, and declares them as TES FILE inputs — keeping the S3 secrets
 out of the logged task env; this requires an S3 output destination to be
 configured); **Snakemake, Cromwell, and Galaxy are still stubs**. The
-mature, tested pieces are the **runner images** (`echo`, `nextflow`) and the
-**funnel/s2 test harness**. The remaining work is the four stub runners,
+mature, tested pieces are the **runner images** (`echo`, `nextflow`,
+`sprocket`) and the **Funnel/S2 test harness**. The remaining work is the three stub runners,
 config-driven wiring, and a Postgres backend (see
 [§2](#2-major-development-tasks-still-to-be-done)).
 
@@ -86,7 +86,7 @@ flowchart LR
 | `runner/` | The `Runner` interface; `nextflow.go` and `sprocket.go` are the **working** engine runners; `galaxy.go` / `cromwell.go` / `snakemake.go` are stubs; `status.go` maps TES→WES states. |
 | `dbi/` | `Database` interface (`interface.go`) + the in-memory impl (`memory.go`) — the persistence seam. `StartDatabase` returns `nil` when no backend is configured so the caller falls back to memory. |
 | `internal/tesclient` | Minimal hand-rolled GA4GH **TES** client (`CreateTask` / `GetTask`) the engine runners use to talk to Funnel. Deliberately not generated. |
-| `config/base.go`, `default_config.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. |
+| `config/base.go`, `default_config.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. TES and S3 have separate host and runner-container endpoint fields. |
 | `apigen/` | **Generated** OpenAPI bindings (`server/wes/wes.gen.go`, `client/wes/wes.gen.go`) + codegen configs. **Committed and tracked — do not hand-edit or gitignore.** |
 | `internal/wesclient` | Thin wrapper over the generated client (`NewClient`, `APIPath = /ga4gh/wes/v1`) so the CLI subcommands don't import `cmd`. |
 | `runner_images/` | Runner **images** (Dockerfile + entrypoint + README). `echo`, `nextflow`, and `sprocket` are complete; `snakemake`, `cromwell`, `galaxy` are README-only stubs. |
@@ -130,10 +130,16 @@ There are two **flavors** of runner:
 
 ```go
 type Config struct {
-    Server    string                   `json:"server"`      // IP:port of the server
-    TesServer string                   `json:"tes_server"`  // URL of the TES server (engine runners' TES_ENDPOINT)
-    Engines   map[string]EngineConfig  `json:"engines"`
-    Database  DatabaseConfig           `json:"database"`    // memory | postgres (empty = in-memory fallback)
+    Server   string                   `json:"server"`   // Reserved; the HTTP listener currently uses cmd/server.Port
+    Tes      TesConfig                `json:"tes"`
+    S3       S3Config                 `json:"s3"`
+    Engines  map[string]EngineConfig  `json:"engines"`
+    Database DatabaseConfig           `json:"database"` // memory | postgres (empty = in-memory fallback)
+}
+
+type TesConfig struct {
+    Endpoint       string `json:"endpoint"`        // Turbine's host/container endpoint
+    RunnerEndpoint string `json:"runner_endpoint"` // Endpoint visible inside the runner container
 }
 
 type EngineConfig struct {
@@ -154,6 +160,17 @@ when unset, `cmd/server` falls back to `dbi.NewMemory()`. `default_config.yaml`
 shows the nesting: each engine nests its sub-config one level deeper under its own
 key, e.g. `engines.nextflow.nextflow.image`.
 
+TES and S3 each distinguish the address Turbine uses from the address a runner
+container uses. For local Docker, the host-facing endpoint is commonly
+`127.0.0.1:<port>` while the runner-facing endpoint is
+`host.docker.internal:<port>`. On Linux, the local test harness adds
+`host.docker.internal` to Funnel-launched containers with `--add-host
+host.docker.internal:host-gateway`.
+
+The `s3.endpoint` value is also used by Turbine's own upload client. The
+runner-facing endpoint is injected into Nextflow as `NXF_S3_ENDPOINT` and into
+Sprocket as `SPROCKET_S3_ENDPOINT`.
+
 ---
 
 ## 2. Major development tasks still to be done
@@ -166,8 +183,8 @@ source so a contributor can start immediately.
 | 1 | **WES→TES dispatch bridge** — turn `POST /ga4gh/wes/v1/runs` into a backend task and drive it to completion | **DONE** | `server/watcher.go` submits via `runner.RunTask`, stores the `BackendID`, then polls `runner.Status`; `RunWorkflow` (`server/wes_server.go`) records the run and returns the id. |
 | 2 | **Implement `Runner.RunTask`** — replace the stubs | **PARTIAL** | `runner/nextflow.go` and `runner/sprocket.go` are fully implemented (build a top-level TES task, `Status` via `GetTask` + `MapTESStatus`). `galaxy` / `cromwell` / `snakemake` return `"not implemented"` errors. |
 | 3 | **Multi-engine routing** — pick the right runner per run | **DONE** | `WESServer.engineFor` / `Watcher.engineFor` resolve the requested engine (or the sole configured one); `RunWorkflow` records the chosen `EngineName` on the run. |
-| 4 | **Honor config in runners** — use `image`/`server`/`version`/`TesServer` | **PARTIAL** | Nextflow consumes `image` + `TesServer` + `version`. The four stubs ignore their `server`/`image`; `SetupRunners` has **no `Proxy` branch**, and `runner_setup.go` still sets versions with a `switch r.(type)` instead of `Runner.SetVersion`. |
-| 5 | **New runners** — Snakemake (engine); Cromwell, Galaxy (proxy) | **PARTIAL** | `runner_images/sprocket/` is complete (Dockerfile, POSIX-sh entrypoint, test WDL, README). `runner_images/{snakemake,cromwell,galaxy}/` are still README-only stubs. |
+| 4 | **Honor config in runners** — use `image`/`server`/`version`/TES/S3 config | **PARTIAL** | Nextflow and Sprocket consume their runner config plus TES/S3 settings. The three stubs ignore their `server`/`image`; `SetupRunners` has **no `Proxy` branch**, and `runner_setup.go` still sets versions with a `switch r.(type)` instead of `Runner.SetVersion`. |
+| 5 | **New runners** — Snakemake (engine); Cromwell, Galaxy (proxy) | **PARTIAL** | `runner_images/sprocket/` is complete and has a config-driven end-to-end S2/Funnel test. `runner_images/{snakemake,cromwell,galaxy}/` are still README-only stubs. |
 | 6 | **Database interface** — abstract storage for requests + job history | **DONE** | `dbi/interface.go` defines `Database`; `dbi/memory.go` is the working in-memory impl; `StartDatabase` + the `cmd/server` fallback wire it in. |
 | 7 | **Postgres backend** — implement that interface | **NOT STARTED** | `config.PostgresConfig{DSN}` is defined but unused: `StartDatabase` returns `nil` (→ memory) for everything except `memory`. Implement `Database` over Postgres. |
 | 8 | **Hygiene / loose ends** | **PARTIAL** | `Makefile` references non-existent `tests/endpoints` (`test-unit` exclusion) and `scripts/run_coverage.sh` (`coverage*` targets); `internal/version` LDFLAGS target isn't in-tree (harmless no-op). |
@@ -175,7 +192,7 @@ source so a contributor can start immediately.
 ### Priority order
 
 The dispatch path end-to-end (run → `RunTask` → `Status` → terminal) **works for
-Nextflow**. The remaining thread is **breadth**: **#5 implement the four stub
+Nextflow and Sprocket**. The remaining thread is **breadth**: **#5 implement the three stub
 runners**, and **#4 finish config wiring** (add the `Proxy` branch, have the
 proxy runners use their `server`, and switch `runner_setup.go` to
 `Runner.SetVersion`). Then **#7** adds a Postgres `Database` (superset of #6). Start
@@ -208,6 +225,22 @@ up **#8** opportunistically.
 
 Proxy runners (`cromwell`, `galaxy`) skip the TES/Funnel pieces: they forward to a
 remote REST API and map its status to WES, with no local TES/shared work dir.
+
+### Sprocket S3 compatibility
+
+The Sprocket runner intentionally uses the official `v0.34.1` image. That
+release provides Sprocket's `--aws-endpoint-url` option, which the POSIX-sh
+entrypoint uses for non-AWS S3 endpoints. Earlier guidance attempted to rely on
+`AWS_ENDPOINT_URL`; do not restore that for Sprocket v0.31.0. S3 credentials are
+rendered by `runner/sprocket.go` into a `sprocket.toml` stored in the run's S3
+work directory and materialized as a TES FILE input, rather than exposed in the
+logged task environment.
+
+The `sprocket-checksum` config in `test/test-runner.py` exercises this path
+against S2, Funnel, and the Sprocket runner. Keep the Sprocket version aligned
+in the Makefile and `runner_images/sprocket/Dockerfile`. If changing the
+Sprocket release, run that end-to-end case rather than relying only on unit
+tests or a locally invoked container.
 
 ---
 
@@ -278,6 +311,20 @@ the WES run, waits for `COMPLETE`, and verifies the declared outputs exist in
 the reported S3 output directory. `--list` prints the discovered configs; pass a
 name (e.g. `nextflow-checksum`) to run a single one.
 
+The checked-in cases currently cover both Nextflow and Sprocket. Install the
+Python dependencies from `test/requirements.txt`, build the relevant runner
+images, and ensure the S2 and Funnel binaries before running the harness:
+
+```bash
+python3 -m pip install -r test/requirements.txt
+make runner-nextflow
+make runner-sprocket
+./test/test-runner.py s2 ensure
+./test/test-runner.py funnel ensure
+make build
+make test-runner
+```
+
 ```mermaid
 sequenceDiagram
    participant T as test-runner.py
@@ -346,20 +393,19 @@ Submit a Sprocket Job
 ```
 
 
-> **`tes_server` is dual-use.** It is the URL Turbine (on the host) submits its
-> top-level TES task to, **and** the `TES_ENDPOINT` handed to the runner image.
-> On the host that is `127.0.0.1:8000`; but a runner image inside a container
-> reaches the host Funnel via `host.docker.internal:8000`. `default_config.yaml`
-> uses the latter form for exactly this reason. If a run shows up in Funnel but
-> the runner image's per-step tasks fail to connect, the cause is this
-> host-vs-container URL — adjust `tes_server` to what both sides can reach.
+> **The TES config has two perspectives.** `tes.endpoint` is the URL Turbine
+> uses from the host to submit its top-level task. `tes.runner_endpoint`
+> becomes the `TES_ENDPOINT` handed to the runner image. On the host one is
+> commonly `127.0.0.1:8000`; inside a container it is commonly
+> `host.docker.internal:8000`. If a run appears in Funnel but nested tasks
+> cannot connect, check the runner-facing endpoint.
 
-To check for Turnbine WES endpoint
+To check the Turbine WES endpoint:
 ```bash
 curl -s http://localhost:9080/ga4gh/wes/v1/service-info   # Turbine service-info
 ```
 
-**4. Submit a run and watch it progress:**
+**5. Submit a run and watch it progress:**
 
 ```bash
 ./turbine submit \
@@ -377,7 +423,7 @@ Submit returns a run id immediately; the background watcher in
 Cross-check the same run on the Funnel side (`GET /ga4gh/tes/v1/tasks/<id>` on
 `:8000`) to see the backend's view.
 
-**5. Teardown** (reverse order):
+**6. Teardown** (reverse order):
 
 ```bash
 # Ctrl-C the Turbine server, then:
