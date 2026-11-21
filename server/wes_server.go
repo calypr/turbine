@@ -260,21 +260,50 @@ func (s *WESServer) GetRunLog(ctx context.Context, req generated_wes.GetRunLogRe
 	}
 
 	state := rec.State
-	taskLogs := []generated_wes.RunLog_TaskLogs_Item{}
 	request := rec.Request
-	log := generated_wes.RunLog{
+
+	// Build the run_log from the stored log (set by the watcher on terminal
+	// state). When the run is not yet terminal, the log is the zero value and
+	// is omitted from the response via `omitempty` (a RunLog with all-nil
+	// fields marshals to `{}` and is omitted when RunLog pointer is nil).
+	var log *generated_wes.Log
+	if rec.RunLog.Stdout != nil || rec.RunLog.Stderr != nil || rec.RunLog.ExitCode != nil ||
+		rec.RunLog.Name != nil || rec.RunLog.StartTime != nil || rec.RunLog.EndTime != nil ||
+		rec.RunLog.Cmd != nil || rec.RunLog.SystemLogs != nil {
+		l := rec.RunLog
+		log = &l
+	}
+
+	// Build the (deprecated) task_logs array from the stored per-task logs.
+	// Each TaskLog is wrapped in the Log | TaskLog union via FromTaskLog.
+	taskLogs := make([]generated_wes.RunLog_TaskLogs_Item, 0, len(rec.TaskLogs))
+	for _, tl := range rec.TaskLogs {
+		var item generated_wes.RunLog_TaskLogs_Item
+		if err := item.FromTaskLog(tl); err != nil {
+			// Defensive: TaskLog marshals to JSON reliably. A failure here is
+			// a bug, but we prefer to surface the run_log over losing the whole
+			// response.
+			continue
+		}
+		taskLogs = append(taskLogs, item)
+	}
+
+	resp := generated_wes.RunLog{
 		RunId:    &rec.ID,
 		State:    &state,
 		Request:  &request,
 		TaskLogs: &taskLogs,
 	}
+	if log != nil {
+		resp.RunLog = log
+	}
 	// Report the s3:// output directory (if one was derived at dispatch time)
 	// so the WES caller knows where to go look for the workflow's published
 	// outputs.
 	if rec.OutputDir != "" {
-		log.Outputs = &map[string]interface{}{"dir": rec.OutputDir}
+		resp.Outputs = &map[string]interface{}{"dir": rec.OutputDir}
 	}
-	return generated_wes.GetRunLog200JSONResponse(log), nil
+	return generated_wes.GetRunLog200JSONResponse(resp), nil
 }
 
 func (s *WESServer) CancelRun(ctx context.Context, req generated_wes.CancelRunRequestObject) (generated_wes.CancelRunResponseObject, error) {
@@ -299,21 +328,27 @@ func (s *WESServer) CancelRun(ctx context.Context, req generated_wes.CancelRunRe
 }
 
 func (s *WESServer) ListTasks(ctx context.Context, req generated_wes.ListTasksRequestObject) (generated_wes.ListTasksResponseObject, error) {
-	if _, err := s.db.GetRun(req.RunId); err != nil {
+	rec, err := s.db.GetRun(req.RunId)
+	if err != nil {
 		return generated_wes.ListTasks404JSONResponse(notFound("run not found")), nil
 	}
 
-	// Per-task logs are out of scope; runs are tracked as a single unit.
-	tasks := []generated_wes.TaskLog{}
+	tasks := make([]generated_wes.TaskLog, 0, len(rec.TaskLogs))
+	tasks = append(tasks, rec.TaskLogs...)
 	return generated_wes.ListTasks200JSONResponse(generated_wes.TaskListResponse{TaskLogs: &tasks}), nil
 }
 
 func (s *WESServer) GetTask(ctx context.Context, req generated_wes.GetTaskRequestObject) (generated_wes.GetTaskResponseObject, error) {
-	if _, err := s.db.GetRun(req.RunId); err != nil {
+	rec, err := s.db.GetRun(req.RunId)
+	if err != nil {
 		return generated_wes.GetTask404JSONResponse(notFound("run not found")), nil
 	}
 
-	// Per-task logs are out of scope.
+	for _, tl := range rec.TaskLogs {
+		if tl.Id == req.TaskId {
+			return generated_wes.GetTask200JSONResponse(tl), nil
+		}
+	}
 	return generated_wes.GetTask404JSONResponse(notFound("task not found")), nil
 }
 

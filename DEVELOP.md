@@ -106,6 +106,10 @@ type Runner interface {
     RunTask(task generated_wes.RunRequest) (string, error)
     // Status reports the WES state for the run identified by backendID.
     Status(backendID string) (generated_wes.State, error)
+    // Logs returns the run's top-level log (run_log) and its per-task logs
+    // (task_logs), identified by the manager task id + WES run id. Called by
+    // the watcher once the run reaches a terminal state.
+    Logs(backendID string, runID string) (generated_wes.Log, []generated_wes.TaskLog, error)
     Version() string
     SetVersion(v string)
 }
@@ -114,6 +118,7 @@ type Runner interface {
 - `Setup()` — run once at registration (wiring/health; Nextflow validates it has an image + TES endpoint).
 - `RunTask(task)` — execute a WES `RunRequest` via the runner's backend; returns the backend task id the watcher polls.
 - `Status(backendID)` — report the current WES state for a submitted run (safe to call repeatedly).
+- `Logs(backendID, runID)` — once the run is terminal, return its top-level `run_log` (stdout/stderr, exit code, timing) plus one `TaskLog` per workflow step. TES-backed runners read these from the TES backend (`?view=FULL` + `ListTasks`); see **Workflow log capture** below.
 - `Version()` / `SetVersion(v)` — the version fed to / overridden for the `service-info` `WorkflowEngineVersions`.
 
 There are two **flavors** of runner:
@@ -162,14 +167,83 @@ key, e.g. `engines.nextflow.nextflow.image`.
 
 TES and S3 each distinguish the address Turbine uses from the address a runner
 container uses. For local Docker, the host-facing endpoint is commonly
-`127.0.0.1:<port>` while the runner-facing endpoint is
-`host.docker.internal:<port>`. On Linux, the local test harness adds
-`host.docker.internal` to Funnel-launched containers with `--add-host
-host.docker.internal:host-gateway`.
+`127.0.0.1:<port>` while the runner-facing endpoint is the address the
+container uses to reach the host. The local test harness
+(`test/test-runner.py`) picks this per platform: on macOS/Windows it uses
+`host.docker.internal` (resolved by Docker Desktop), and on Linux it auto-detects
+the default bridge network's gateway (`docker network inspect bridge`) since
+`host.docker.internal` does not resolve there by default. Set
+`TURBINE_RUNNER_HOST` to override (e.g. podman's slirp4netns `10.0.2.2` or a
+custom network's gateway).
 
 The `s3.endpoint` value is also used by Turbine's own upload client. The
 runner-facing endpoint is injected into Nextflow as `NXF_S3_ENDPOINT` and into
 Sprocket as `SPROCKET_S3_ENDPOINT`.
+
+### Workflow log capture
+
+Turbine captures each run's workflow logs and reports them through the WES
+`GetRunLog` endpoint (`GET /runs/{run_id}`) — the `run_log` field holds the
+run's top-level log and `task_logs` holds one entry per workflow step. `ListTasks`
+(`GET /runs/{run_id}/tasks`) and `GetTask` (`GET /runs/{run_id}/tasks/{task_id}`)
+serve the per-task entries.
+
+**Where the bytes come from.** Turbine does not capture logs itself. For
+TES-backed runners (Nextflow, Sprocket) the logs are read from the TES backend
+(Funnel), which captures each executor's stdout/stderr, exit code, and timing
+in `task.logs[]` per the GA4GH TES spec. `runner/teslogs.go` (`tesLogsHelper`)
+is the shared implementation:
+
+1. **Top-level `run_log`** — `GetTask(backendID)` with `?view=FULL` returns the
+   manager task's `logs[]`; the last entry (final attempt) supplies
+   `start_time`/`end_time`/`system_logs`, and its first executor log supplies
+   `stdout`/`stderr`/`exit_code`. Per the TES spec, `stdout`/`stderr` may be
+   the raw content **or** a URL reference; Turbine passes whatever Funnel
+   returns through (in practice a URL).
+2. **Per-task `task_logs`** — `ListTasks` filtered by the tag
+   `turbine.run_id = <run id>` (Turbine stamps that tag on the manager task's
+   `Tags` in `buildTask`) enumerates the run's nested tasks; the manager is
+   excluded, the rest become `TaskLog` entries (id, name, stdout/stderr,
+   exit code, timing).
+
+**Lifecycle.** The background watcher (`server/watcher.go`) calls
+`Runner.Logs(backendID, runID)` once a run transitions to a terminal state
+(`COMPLETE`/`EXECUTOR_ERROR`/`SYSTEM_ERROR`/`CANCELED`/`PREEMPTED`) and stores
+the result via `dbi.SetLog`. It is best-effort: a failure to read logs does not
+change the run's terminal state — the run is left log-less and the error is
+logged. `dbi.RunRecord` carries `RunLog` + `TaskLogs`; the in-memory impl
+deep-copies them (`cloneLog`/`cloneTaskLogs`), so a Postgres backend picks the
+fields up with no handler changes.
+
+**Caveat — per-engine tag propagation.** Nested-task enumeration depends on the
+engine propagating Turbine's `turbine.run_id` tag onto the nested TES tasks it
+submits:
+
+- **Nextflow** — `nf-ga4gh` copies the executor's `tes.tags` config map onto
+  each nested task (`TesExecutor.getTags()` → `body.setTags(...)`). Turbine
+  makes the tag reachable by setting `TURBINE_RUN_ID` in the runner env
+  (`buildTask`); the entrypoint splices
+  `tags { "turbine.run_id" = '<run id>' }` into the `tes { }` block of the
+  rendered config (the `__TES_TAGS__` placeholder in `tes.config.tpl`). So
+  nested tasks carry the tag and `task_logs` populates.
+- **Sprocket** — its TES backend (Crankshaft) does **not** support
+  user-supplied task tags: the config schema (`crankshaft-config`
+  `backend::tes::Config`) has no `tags` key, and Crankshaft only ever inserts
+  its own internal grouping tag (`crankshaft_engine_id`). As of
+  `SPROCKET_VERSION v0.34.1`, `task_logs` for Sprocket runs is therefore
+  **empty by design** — only the top-level `run_log` is populated. Revisit if
+  Crankshaft/Sprocket gains a tags config option.
+
+When a nested task carries no tag, the `ListTasks` filter returns only the
+manager and `task_logs` is empty — the `run_log` (the manager) is still
+reported. The harness (`test/test-runner.py`) treats a non-empty `run_log` as a
+hard requirement and `task_logs` as best-effort (`expect_tasks: true` in a
+`test_config.yaml` asserts it).
+
+**What is not captured.** Turbine does not resolve stdout/stderr URLs to S3
+objects or stream log content through the WES API — the WES `run_log`
+`stdout`/`stderr` fields carry the URLs Funnel reports. A dedicated
+`/runs/{run_id}/logs` streaming endpoint is intentionally out of scope.
 
 ---
 

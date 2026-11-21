@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/calypr/turbine/cmd/engines"
+	"github.com/calypr/turbine/cmd/get"
 	"github.com/calypr/turbine/cmd/list"
 	"github.com/calypr/turbine/cmd/server"
 	"github.com/calypr/turbine/cmd/submit"
@@ -33,6 +34,7 @@ func init() {
 	RootCmd.PersistentFlags().StringVar(&serverBaseURL, "server", defaultServerURL, "Turbine server base URL")
 	RootCmd.AddCommand(server.Cmd)
 	RootCmd.AddCommand(submit.Cmd)
+	RootCmd.AddCommand(get.Cmd)
 	RootCmd.AddCommand(list.Cmd)
 	RootCmd.AddCommand(engines.Cmd)
 }

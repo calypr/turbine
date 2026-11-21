@@ -17,6 +17,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
 )
 
 // APIPath is the GA4GH TES API v1 prefix the client is mounted at. Funnel serves
@@ -124,6 +126,9 @@ type Task struct {
 type TaskStatus struct {
 	// ID is the task id echoed back by the server.
 	ID string `json:"id"`
+	// Name is the user-provided task name (the engine may set it to the step
+	// name for nested tasks).
+	Name string `json:"name,omitempty"`
 	// Status is one of the Status* constants above. The GA4GH TES wire field
 	// for this is "state" (e.g. Funnel's GET /tasks/{id} response), not
 	// "status" — don't rename the JSON tag back without re-checking a live
@@ -131,6 +136,71 @@ type TaskStatus struct {
 	Status string `json:"state"`
 	// Message is a human-readable status message, when the server provides one.
 	Message string `json:"message,omitempty"`
+	// Logs carries the task's logging entries (one per attempt; the last is
+	// the one that matters for a completed run). Populated only by GetTaskFull,
+	// since a MINIMAL/BASIC view omits it.
+	Logs []*TaskLog `json:"logs,omitempty"`
+	// Tags are the key-value tags the task was created with. The manager task
+	// carries the Turbine run id under RunIDTag ("turbine.run_id"); nested
+	// tasks may or may not inherit it depending on the engine.
+	Tags map[string]string `json:"tags,omitempty"`
+}
+
+// ExecutorLog is the TES executor log (one per executor in a task attempt).
+// Mirrors the TES spec's tesExecutorLog. Per the spec, stdout/stderr are
+// "meant for convenience" — an implementation may return the raw content, a
+// head/tail, or a URL reference; Turbine passes whatever it gets through.
+type ExecutorLog struct {
+	// StartTime is when the executor started (RFC 3339).
+	StartTime string `json:"start_time,omitempty"`
+	// EndTime is when the executor ended (RFC 3339).
+	EndTime string `json:"end_time,omitempty"`
+	// Stdout is the executor's stdout (content or a URL reference).
+	Stdout string `json:"stdout,omitempty"`
+	// Stderr is the executor's stderr (content or a URL reference).
+	Stderr string `json:"stderr,omitempty"`
+	// ExitCode is the executor's exit code (0 on success).
+	ExitCode int32 `json:"exit_code"`
+}
+
+// TaskLog is one logging entry for a task attempt. Mirrors the TES spec's
+// tesTaskLog. A task that succeeded on the first attempt has exactly one
+// entry; a retried task appends one per attempt.
+type TaskLog struct {
+	// StartTime is when the task started (RFC 3339).
+	StartTime string `json:"start_time,omitempty"`
+	// EndTime is when the task ended (RFC 3339).
+	EndTime string `json:"end_time,omitempty"`
+	// Logs holds one ExecutorLog per executor that ran in this attempt.
+	Logs []*ExecutorLog `json:"logs,omitempty"`
+	// SystemLogs are implementation-defined system log lines.
+	SystemLogs []string `json:"system_logs,omitempty"`
+	// Metadata is arbitrary logging metadata from the implementation.
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+// ListTasksFilter narrows a ListTasks query. Only the fields Turbine needs are
+// modeled: tag equality filtering (used to find a run's nested tasks) plus
+// pagination. A nil/empty filter lists every task the server holds.
+type ListTasksFilter struct {
+	// NamePrefix matches tasks whose name starts with this string.
+	NamePrefix string
+	// Tags, when non-empty, restricts the result to tasks carrying every
+	// listed key/value pair.
+	Tags map[string]string
+	// PageSize is the number of tasks per page (0 => server default).
+	PageSize int32
+	// PageToken continues a prior page ("" for the first).
+	PageToken string
+}
+
+// ListTasksResponse is a page of a ListTasks result.
+type ListTasksResponse struct {
+	// Tasks are the tasks on this page (each with its full log set when the
+	// server honored the FULL view — Turbine always requests it).
+	Tasks []*TaskStatus
+	// NextPageToken continues to the next page ("", or absent, when done).
+	NextPageToken string `json:"next_page_token,omitempty"`
 }
 
 // Client is a minimal GA4GH TES client rooted at a Funnel/TES base URL.
@@ -191,9 +261,11 @@ func (c *Client) CreateTask(ctx context.Context, task Task) (string, error) {
 }
 
 // GetTask fetches the current status of a task via GET {base}/tasks/{id}.
+// It requests the FULL view so the response carries the task's log set
+// (stdout/stderr/exit_code/timing) — a MINIMAL/BASIC view omits those.
 func (c *Client) GetTask(ctx context.Context, id string) (TaskStatus, error) {
 	var out TaskStatus
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url("tasks/"+id), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url("tasks/"+id+"?view=FULL"), nil)
 	if err != nil {
 		return out, fmt.Errorf("build get-task request: %w", err)
 	}
@@ -211,6 +283,55 @@ func (c *Client) GetTask(ctx context.Context, id string) (TaskStatus, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return out, fmt.Errorf("decode task status: %w", err)
 	}
+	return out, nil
+}
+
+// ListTasks returns the tasks the server holds, applying the optional filter
+// (name prefix, tag equality, pagination). It always requests the FULL view so
+// each task carries its log set. Callers follow NextPageToken until it is
+// empty. Turbine uses this to discover a run's nested tasks.
+func (c *Client) ListTasks(ctx context.Context, filter ListTasksFilter) (ListTasksResponse, error) {
+	var out ListTasksResponse
+
+	values := url.Values{}
+	values.Set("view", "FULL")
+	if filter.NamePrefix != "" {
+		values.Set("name_prefix", filter.NamePrefix)
+	}
+	if filter.PageSize > 0 {
+		values.Set("page_size", strconv.FormatInt(int64(filter.PageSize), 10))
+	}
+	if filter.PageToken != "" {
+		values.Set("page_token", filter.PageToken)
+	}
+	for k, v := range filter.Tags {
+		values.Add("tag_key", k)
+		values.Add("tag_value", v)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url("tasks?"+values.Encode()), nil)
+	if err != nil {
+		return out, fmt.Errorf("build list-tasks request: %w", err)
+	}
+	resp, err := c.do(req)
+	if err != nil {
+		return out, fmt.Errorf("list tasks: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return out, fmt.Errorf("list tasks: unexpected status %s: %s", resp.Status, readBody(resp))
+	}
+
+	var page struct {
+		Tasks         []*TaskStatus `json:"tasks"`
+		NextPageToken string        `json:"next_page_token,omitempty"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+		return out, fmt.Errorf("decode list-tasks: %w", err)
+	}
+	out.Tasks = page.Tasks
+	out.NextPageToken = page.NextPageToken
 	return out, nil
 }
 

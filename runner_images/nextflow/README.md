@@ -74,6 +74,7 @@ docker run --rm \
 | `TES_AUTH_TOKEN`        | no       | —                         | Bearer token (required when `TES_AUTH_MODE=bearer`)                                                    |
 | `TES_BASIC_USER`        | no       | —                         | Basic username (required when `TES_AUTH_MODE=basic`)                                                   |
 | `TES_BASIC_PASS`        | no       | —                         | Basic password (required when `TES_AUTH_MODE=basic`)                                                   |
+| `TURBINE_RUN_ID`        | no       | —                         | WES run id; rendered into the executor config as a `tes.tags` entry so every nested TES task carries the `turbine.run_id` tag, letting Turbine enumerate per-task logs (`task_logs`) for the run        |
 | `NXF_WORK`              | no       | `/nf-work`                | Shared work directory (bind-mount a location the TES/Funnel worker can also reach)                     |
 | `NXF_OUT`               | no       | `/nf-out`                 | Pipeline output directory (`-outdir`)                                                                  |
 | `NXF_S3_ENDPOINT`       | no       | —                         | S3-compatible endpoint (e.g. `http://host:9000`). When a `WORKFLOW_URL` or `WORKFLOW_PARAMS` value is an `s3://` URL, the entrypoint stages it locally via boto3 (path-style addressing) using these credentials — Nextflow never sees the `s3://` URL |

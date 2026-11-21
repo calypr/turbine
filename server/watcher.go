@@ -158,7 +158,9 @@ func (w *Watcher) submit(rec dbi.RunRecord, r runnerIface) {
 }
 
 // pollStatus queries the runner for the run's current state and records it,
-// then arms the next backoff interval (unless the state is terminal).
+// then arms the next backoff interval (unless the state is terminal). When the
+// state is terminal, it also captures the run's logs (best-effort) and stores
+// them so GetRunLog / ListTasks / GetTask can serve them.
 func (w *Watcher) pollStatus(rec dbi.RunRecord, runner runnerIface) {
 	state, err := runner.Status(rec.BackendID)
 	if err != nil {
@@ -172,14 +174,37 @@ func (w *Watcher) pollStatus(rec dbi.RunRecord, runner runnerIface) {
 		return
 	}
 	if dbi.IsTerminalState(state) {
+		w.captureLogs(rec, runner)
 		w.clear(rec.ID)
 	} else {
 		w.arm(rec.ID, true)
 	}
 }
 
+// captureLogs fetches the run's top-level log and per-task logs from the
+// runner and stores them on the run record. It is best-effort: a failure to
+// read logs (e.g. the backend no longer has the task) does not change the
+// run's terminal state — it is logged and the run is left log-less.
+func (w *Watcher) captureLogs(rec dbi.RunRecord, runner runnerIface) {
+	log, tasks, err := runner.Logs(rec.BackendID, rec.ID)
+	if err != nil {
+		slog.Warn("run log capture failed", "run_id", rec.ID, "backend_id", rec.BackendID, "error", err)
+		return
+	}
+	if err := w.srv.db.SetLog(rec.ID, log, tasks); err != nil {
+		slog.Warn("run log store failed", "run_id", rec.ID, "error", err)
+	}
+}
+
 // finalize records a terminal state and drops the run's backoff bookkeeping.
+// When the run has a backend id, it first tries to capture logs (best-effort).
 func (w *Watcher) finalize(runID string, state generated_wes.State) {
+	if rec, err := w.srv.db.GetRun(runID); err == nil && rec.BackendID != "" {
+		runner := w.engineFor(rec.EngineName)
+		if runner != nil {
+			w.captureLogs(rec, runner)
+		}
+	}
 	w.srv.db.UpdateRunState(runID, state)
 	w.clear(runID)
 }
@@ -189,6 +214,7 @@ func (w *Watcher) finalize(runID string, state generated_wes.State) {
 type runnerIface interface {
 	RunTask(task generated_wes.RunRequest) (string, error)
 	Status(backendID string) (generated_wes.State, error)
+	Logs(backendID string, runID string) (generated_wes.Log, []generated_wes.TaskLog, error)
 }
 
 // engineFor returns the runner for name, or the sole configured engine when

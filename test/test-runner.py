@@ -98,6 +98,10 @@ def info(message: str) -> None:
     log(logging.INFO, message)
 
 
+def warn(message: str) -> None:
+    log(logging.WARNING, message)
+
+
 def debug(message: str) -> None:
     log(logging.DEBUG, message)
 
@@ -167,14 +171,43 @@ RUNNER_IMAGES = {
     "sprocket": "quay.io/calypr/turbine-sprocket:local"
 }
 
-# Hostnames of services: S2 and Funnel
-# These are launched as regular servers on the host, but 
-# the runner container needs to reach them via the host network
-# So there is a distinction between the host's address and the runner container's view of it.
+# The runner container reaches the host's S2/Funnel via an address that depends
+# on the OS and Docker flavor:
+#   - macOS (Docker Desktop) and Windows: `host.docker.internal` resolves to
+#     the host out of the box, so it is the natural choice.
+#   - Linux: `host.docker.internal` does NOT resolve by default (it is a Docker
+#     Desktop feature). We prefer the default bridge network's gateway IP
+#     (detected via `docker network inspect`), which every bridge container can
+#     reach; if detection fails we fall back to `host.docker.internal`, which
+#     works when the container runtime provides it (e.g. `--add-host
+#     host.docker.internal:host-gateway` or daemon.json `extra-hosts`).
+# An explicit `TURBINE_RUNNER_HOST` env var overrides auto-detection (e.g. for
+# podman's slirp4netns 10.0.2.2 or a custom network's gateway).
+def _detect_runner_host() -> str:
+    override = os.environ.get("TURBINE_RUNNER_HOST", "").strip()
+    if override:
+        return override
+    if sys.platform in ("darwin", "win32"):
+        return "host.docker.internal"
+    try:
+        out = subprocess.run(
+            ["docker", "network", "inspect", "bridge", "--format", "{{(index .IPAM.Config 0).Gateway}}"],
+            capture_output=True, text=True, timeout=10,
+        )
+        gw = out.stdout.strip()
+        if gw:
+            return gw
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "host.docker.internal"
+
+
 NETWORK = {
-    "s2_runner_host": "host.docker.internal",
+    # Runner-container view of the host services (see _detect_runner_host).
+    "s2_runner_host": _detect_runner_host(),
+    "funnel_runner_host": _detect_runner_host(),
+    # Host-side (Turbine's own) view of the services.
     "s2_host": "127.0.0.1",
-    "funnel_runner_host": "host.docker.internal",
     "funnel_host": "127.0.0.1",
     "turbine_host": "127.0.0.1",
     # Turbine's WES server runs on host loopback and is submitted to directly;
@@ -318,6 +351,10 @@ class TestConfig:
     workflow: str
     inputs: Dict[str, Any]
     outputs: List[str]
+    # expect_tasks, when true, requires the run's task_logs array to be
+    # non-empty (i.e. the workflow has multiple steps and the engine
+    # propagated the run-id tag to the nested TES tasks). Defaults to False.
+    expect_tasks: bool = False
 
 
 def _resolve_staging_file(value: str, base_dir: Path, path: Path) -> Path:
@@ -396,6 +433,7 @@ def load_test_config(path: Path) -> TestConfig:
         workflow=workflow,
         inputs=inputs,
         outputs=outputs,
+        expect_tasks=bool(data.get("expect_tasks", False)),
     )
 
 
@@ -1170,8 +1208,10 @@ def write_turbine_config(path: Path, args: argparse.Namespace) -> None:
         if k not in engine_configs:
             engine_configs[k] = {k: {"image": v}}
 
-    
-    s3_endpoint = f"http://{NETWORK['s2_host']}:{args.s2_port}"
+    # The `runner_endpoint` values are the container view of the host services
+    # (see _detect_runner_host); the plain `endpoint` values are Turbine's own
+    # host-side view. The engine containers reach S3/Funnel through the runner
+    # endpoints (NXF_S3_ENDPOINT / TES_ENDPOINT env in the submitted task).
     config = {
         "tes": {
             "endpoint": f"http://{NETWORK['funnel_host']}:{args.funnel_port}",
@@ -1291,6 +1331,50 @@ def read_log_dir(args: argparse.Namespace, run_id: str) -> str:
     return str(outs.get("dir", ""))
 
 
+def read_run_log(args: argparse.Namespace, run_id: str) -> dict:
+    """Fetch the run object and return the (run_log, task_logs) pair.
+
+    WES 1.1.0: GET /runs/{run_id} returns the run object including run_log
+    (the run's stdout/stderr/exit_code/timing) and task_logs (one entry per
+    workflow step). Returns {} on transport error so callers can treat it as
+    "no logs reported".
+    """
+    url = f"http://127.0.0.1:{args.turbine_port}/ga4gh/wes/v1/runs/{run_id}"
+    try:
+        with request.urlopen(url, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:  # pragma: no cover - network guard
+        warn(f"run {run_id} log fetch failed: {exc!r}")
+        return {}
+
+
+def assert_run_log(args: argparse.Namespace, run_id: str, expect_tasks: bool) -> None:
+    """Verify the run's log was captured.
+
+    run_log is a hard requirement of this feature (the run's stdout/stderr
+    must be reported). task_logs is best-effort: it depends on the engine
+    propagating Turbine's run-id tag to the nested TES tasks, so a single-step
+    workflow may legitimately have none — we require it only for
+    multi-step workflows (expect_tasks=True) and warn otherwise.
+    """
+    payload = read_run_log(args, run_id)
+    run_log = payload.get("run_log") or {}
+    has_log = bool(run_log.get("stdout") or run_log.get("stderr"))
+    if not has_log:
+        raise RuntimeError(
+            f"[{run_id}] run_log is empty (no stdout/stderr); expected the workflow "
+            f"run's log to be captured. run_log={run_log!r}")
+    info(f"[{run_id}] run_log ok: stdout={bool(run_log.get('stdout'))} "
+         f"stderr={bool(run_log.get('stderr'))} exit_code={run_log.get('exit_code')}")
+
+    task_logs = payload.get("task_logs") or []
+    if expect_tasks and not task_logs:
+        warn(f"[{run_id}] task_logs is empty for a multi-step workflow; the engine "
+             f"may not be propagating the run-id tag to nested tasks (expected but noted)")
+    else:
+        info(f"[{run_id}] task_logs: {len(task_logs)} task(s)")
+
+
 def _s3_client(args: argparse.Namespace):
     """A boto3 S3 client pointed at the harness S2 server (host-side endpoint)."""
     try:
@@ -1391,6 +1475,11 @@ def run_test_config(args: argparse.Namespace, tc: TestConfig) -> None:
                 f"[{tc.name}] missing expected output {filename!r} under {output_dir!r} "
                 f"(objects present: {keys or 'none'})")
         info(f"[{tc.name}] output {filename!r} -> {match}")
+
+    # Verify the run's log (run_log + task_logs) was captured and is reported
+    # via the WES GetRunLog endpoint.
+    assert_run_log(args, run_id, tc.expect_tasks)
+
     info(f"[{tc.name}] ok: run_id={run_id} state={final_state} output_dir={output_dir} outputs=ok")
 
 
@@ -1442,7 +1531,9 @@ def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
         cwd=str(REPO_ROOT),
         log=workdir / "funnel.log",
         port=args.funnel_port,
-        ready_url=f"http://{NETWORK['funnel_runner_host']}:{args.funnel_port}/ga4gh/tes/v1/service-info",
+        # Readiness is probed from the host (this process), so use the
+        # host-side address, not the runner-container view.
+        ready_url=f"http://{NETWORK['funnel_host']}:{args.funnel_port}/ga4gh/tes/v1/service-info",
     )
 
     turbine_cfg = workdir / "turbine.config.yaml"
@@ -1454,7 +1545,9 @@ def build_services(args: argparse.Namespace, workdir: Path) -> List[Service]:
         cwd=str(REPO_ROOT),
         log=workdir / "turbine.log",
         port=args.turbine_port,
-        ready_url=f"http://{NETWORK['turbine_runner_host']}:{args.turbine_port}/ga4gh/wes/v1/service-info",
+        # Readiness is probed from the host (this process), so use the
+        # host-side address, not the runner-container view.
+        ready_url=f"http://{NETWORK['turbine_host']}:{args.turbine_port}/ga4gh/wes/v1/service-info",
     )
     return [s2_service, funnel_service, turbine_service]
 

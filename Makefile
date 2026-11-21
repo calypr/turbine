@@ -327,7 +327,7 @@ RUNNER_NF_DIR ?= runner_images/nextflow
 RUNNER_NF_IMAGE ?= quay.io/calypr/turbine-nextflow
 RUNNER_NF_TAG ?= local
 RUNNER_NF_BASE ?= nextflow/nextflow
-RUNNER_NF_VERSION ?= 25.10.0
+RUNNER_NF_VERSION ?= 26.10.7
 RUNNER_TEST_WORKSPACE ?= $(PWD)/.runner-test
 
 .PHONY: runner-nextflow

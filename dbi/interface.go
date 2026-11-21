@@ -23,6 +23,14 @@ type RunRecord struct {
 	// from the S3 config at dispatch time and returned in the WES GetRunLog
 	// response's `outputs` field.
 	OutputDir string
+	// RunLog is the run's top-level log (stdout/stderr, exit code, timing)
+	// captured by the watcher once the run reaches a terminal state. It is
+	// returned in the WES GetRunLog response's `run_log` field.
+	RunLog wes.Log
+	// TaskLogs is one entry per nested task (per workflow step) captured along
+	// with RunLog. It is returned in the WES GetRunLog response's `task_logs`
+	// array and the ListTasks response.
+	TaskLogs []wes.TaskLog
 }
 
 // Database is the persistence backend for WES runs. All state read by the WES
@@ -45,6 +53,12 @@ type Database interface {
 
 	// SetOutputDir records the s3:// output directory for id (see RunRecord).
 	SetOutputDir(id string, dir string) error
+
+	// SetLog records the run's top-level log and per-task logs for id. It is
+	// called by the watcher once the run reaches a terminal state. The values
+	// are deep-copied so subsequent mutations by the caller do not affect the
+	// stored record.
+	SetLog(id string, log wes.Log, tasks []wes.TaskLog) error
 
 	// ListActiveRuns returns all runs whose state is not yet terminal.
 	ListActiveRuns() ([]RunRecord, error)

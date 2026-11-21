@@ -414,6 +414,16 @@ func (f *fakeRunner) RunTask(task generated_wes.RunRequest) (string, error) {
 func (f *fakeRunner) Status(backendID string) (generated_wes.State, error) {
 	return f.status, nil
 }
+func (f *fakeRunner) Logs(backendID string, runID string) (generated_wes.Log, []generated_wes.TaskLog, error) {
+	// Return a minimal log so tests can assert the watcher captured it.
+	name := "fake-workflow"
+	stdout := "s3://fake/runs/" + runID + "/stdout.log"
+	stderr := "s3://fake/runs/" + runID + "/stderr.log"
+	exitCode := int32(0)
+	log := generated_wes.Log{Name: &name, Stdout: &stdout, Stderr: &stderr, ExitCode: &exitCode}
+	tasks := []generated_wes.TaskLog{{Id: "nested-1", Name: "STEP", Stdout: &stdout}}
+	return log, tasks, nil
+}
 
 // registerFakeEngine adds a fake runner under a given engine name for a watcher
 // test.
@@ -464,6 +474,121 @@ func TestWatcherSubmitsAndPolls(t *testing.T) {
 	}
 	if rec.State != generated_wes.COMPLETE {
 		t.Fatalf("state = %v, want COMPLETE", rec.State)
+	}
+
+	// The watcher should have captured the log from the fake runner.
+	if rec.RunLog.Stdout == nil {
+		t.Errorf("RunLog.Stdout is nil, want the fake log's stdout URL")
+	}
+	if len(rec.TaskLogs) != 1 || rec.TaskLogs[0].Id != "nested-1" {
+		t.Errorf("TaskLogs = %+v, want 1 entry with id nested-1", rec.TaskLogs)
+	}
+}
+
+// TestGetRunLogServesCapturedLogs drives a run to COMPLETE through the fake
+// engine (which returns a known log + one nested task) and confirms the WES
+// GetRunLog / ListTasks / GetTask endpoints all serve that log data.
+func TestGetRunLogServesCapturedLogs(t *testing.T) {
+	t.Parallel()
+	server, db := newTestServer()
+	registerFakeEngine(server, "eng", &fakeRunner{backendID: "backend-1", status: generated_wes.COMPLETE})
+	w := NewWatcher(server)
+
+	engine := "eng"
+	runID, err := db.AddRun(generated_wes.RunRequest{
+		WorkflowType:        "CWL",
+		WorkflowTypeVersion: "v1.2",
+		WorkflowUrl:         "https://example.test/w.cwl",
+		WorkflowEngine:      &engine,
+	}, "eng")
+	if err != nil {
+		t.Fatalf("add run: %v", err)
+	}
+	w.tick() // submit -> records backend id
+	w.tick() // poll -> COMPLETE + capture logs
+
+	handler := generated_wes.HandlerWithOptions(
+		generated_wes.NewStrictHandler(server, nil),
+		generated_wes.StdHTTPServerOptions{BaseURL: "/ga4gh/wes/v1"},
+	)
+
+	// --- GetRunLog: run_log populated, task_logs non-empty ---
+	logResp := httptest.NewRecorder()
+	logReq := httptest.NewRequest(http.MethodGet, "/ga4gh/wes/v1/runs/"+runID, nil)
+	handler.ServeHTTP(logResp, logReq)
+	if logResp.Code != http.StatusOK {
+		t.Fatalf("GetRunLog status = %d, want 200: %s", logResp.Code, logResp.Body.String())
+	}
+	var runLog struct {
+		RunID   string `json:"run_id"`
+		State   string `json:"state"`
+		RunLog  *struct {
+			Name     *string `json:"name"`
+			Stdout   *string `json:"stdout"`
+			Stderr   *string `json:"stderr"`
+			ExitCode *int32  `json:"exit_code"`
+		} `json:"run_log"`
+		TaskLogs []map[string]any `json:"task_logs"`
+	}
+	if err := json.NewDecoder(logResp.Body).Decode(&runLog); err != nil {
+		t.Fatalf("decode GetRunLog: %v", err)
+	}
+	if runLog.State != "COMPLETE" {
+		t.Errorf("state = %q, want COMPLETE", runLog.State)
+	}
+	if runLog.RunLog == nil {
+		t.Fatalf("run_log is null, want a populated log: %s", logResp.Body.String())
+	}
+	if runLog.RunLog.Stdout == nil || *runLog.RunLog.Stdout != "s3://fake/runs/"+runID+"/stdout.log" {
+		t.Errorf("run_log.stdout = %v, want the fake s3:// URL", runLog.RunLog.Stdout)
+	}
+	if runLog.RunLog.ExitCode == nil || *runLog.RunLog.ExitCode != 0 {
+		t.Errorf("run_log.exit_code = %v, want 0", runLog.RunLog.ExitCode)
+	}
+	if len(runLog.TaskLogs) != 1 {
+		t.Fatalf("task_logs = %v, want 1 entry", runLog.TaskLogs)
+	}
+
+	// --- ListTasks: returns the nested task ---
+	tasksResp := httptest.NewRecorder()
+	tasksReq := httptest.NewRequest(http.MethodGet, "/ga4gh/wes/v1/runs/"+runID+"/tasks", nil)
+	handler.ServeHTTP(tasksResp, tasksReq)
+	if tasksResp.Code != http.StatusOK {
+		t.Fatalf("ListTasks status = %d, want 200: %s", tasksResp.Code, tasksResp.Body.String())
+	}
+	var tasksOut struct {
+		TaskLogs []map[string]any `json:"task_logs"`
+	}
+	if err := json.NewDecoder(tasksResp.Body).Decode(&tasksOut); err != nil {
+		t.Fatalf("decode ListTasks: %v", err)
+	}
+	if len(tasksOut.TaskLogs) != 1 {
+		t.Fatalf("ListTasks = %v, want 1 task", tasksOut.TaskLogs)
+	}
+	if id, _ := tasksOut.TaskLogs[0]["id"].(string); id != "nested-1" {
+		t.Errorf("ListTasks[0].id = %v, want nested-1", tasksOut.TaskLogs[0]["id"])
+	}
+
+	// --- GetTask: returns the known task; unknown -> 404 ---
+	taskResp := httptest.NewRecorder()
+	taskReq := httptest.NewRequest(http.MethodGet, "/ga4gh/wes/v1/runs/"+runID+"/tasks/nested-1", nil)
+	handler.ServeHTTP(taskResp, taskReq)
+	if taskResp.Code != http.StatusOK {
+		t.Fatalf("GetTask status = %d, want 200: %s", taskResp.Code, taskResp.Body.String())
+	}
+	var taskOut map[string]any
+	if err := json.NewDecoder(taskResp.Body).Decode(&taskOut); err != nil {
+		t.Fatalf("decode GetTask: %v", err)
+	}
+	if taskOut["id"] != "nested-1" {
+		t.Errorf("GetTask id = %v, want nested-1", taskOut["id"])
+	}
+
+	missingResp := httptest.NewRecorder()
+	missingReq := httptest.NewRequest(http.MethodGet, "/ga4gh/wes/v1/runs/"+runID+"/tasks/nope", nil)
+	handler.ServeHTTP(missingResp, missingReq)
+	if missingResp.Code != http.StatusNotFound {
+		t.Fatalf("GetTask(unknown) status = %d, want 404", missingResp.Code)
 	}
 }
 

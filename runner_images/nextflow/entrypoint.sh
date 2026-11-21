@@ -46,6 +46,10 @@
 #   NEXTFLOW_EXTRA_CONFIG extra config file to append (optional)
 #   TES_CONFIG_TEMPLATE   template path, default /opt/runner/tes.config.tpl
 #   NF_GA4GH_VERSION      plugin version to pin in config, default 1.5.0
+#   TURBINE_RUN_ID        WES run id (optional); rendered as a `tes.tags`
+#                         entry so every nested TES task carries the
+#                         `turbine.run_id` tag, letting Turbine enumerate the
+#                         run's per-task logs
 #   DEBUG                 '1' for verbose Nextflow logging to $NXF_OUT/nextflow.log
 
 set -euo pipefail
@@ -334,6 +338,24 @@ if "    __TES_AUTH__\n" in tpl:
     tpl = tpl.replace("    __TES_AUTH__\n", auth)
 elif "    __TES_AUTH__" in tpl:
     tpl = tpl.replace("    __TES_AUTH__", "")
+
+# When Turbine passes TURBINE_RUN_ID, render a `tags { ... }` block so the
+# nf-ga4gh executor stamps every nested TES task with `turbine.run_id`. Turbine
+# then finds those nested tasks via ListTasks (tag filter) to populate the run's
+# task_logs. Left empty when the env var is unset.
+run_id = os.environ.get("TURBINE_RUN_ID", "").strip()
+tags = ""
+if run_id:
+    run_id = run_id.replace("\\", "\\\\").replace("'", "\\'")
+    tags = (
+        "    tags {\n"
+        "        \"turbine.run_id\" = '%s'\n"
+        "    }\n" % run_id
+    )
+if "    __TES_TAGS__\n" in tpl:
+    tpl = tpl.replace("    __TES_TAGS__\n", tags)
+elif "    __TES_TAGS__" in tpl:
+    tpl = tpl.replace("    __TES_TAGS__", tags)
 
 # nf-amazon needs its own client config to reach a non-AWS S3-compatible
 # endpoint (e.g. S2 in local testing) — required whenever NXF_WORK is an s3://

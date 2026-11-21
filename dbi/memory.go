@@ -118,6 +118,22 @@ func (m *memory) SetBackendID(id string, backendID string) error {
 	return nil
 }
 
+// SetLog records the run's top-level log and per-task logs for id.
+func (m *memory) SetLog(id string, log wes.Log, tasks []wes.TaskLog) error {
+	if err := m.checkConnected(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.runs[id]
+	if !ok {
+		return ErrNotFound
+	}
+	rec.RunLog = cloneLog(log)
+	rec.TaskLogs = cloneTaskLogs(tasks)
+	return nil
+}
+
 // GetRun returns a deep copy of the stored record, or an error if it does not
 // exist.
 func (m *memory) GetRun(id string) (RunRecord, error) {
@@ -167,7 +183,89 @@ func (m *memory) ListAll() ([]RunRecord, error) {
 // values (e.g. workflow_params) from the stored record.
 func cloneRecord(rec RunRecord) RunRecord {
 	rec.Request = cloneRunRequest(rec.Request)
+	rec.RunLog = cloneLog(rec.RunLog)
+	rec.TaskLogs = cloneTaskLogs(rec.TaskLogs)
 	return rec
+}
+
+// cloneLog returns a deep copy of the WES Log, allocating fresh pointers for
+// each non-nil scalar field so the copy does not alias the input.
+func cloneLog(log wes.Log) wes.Log {
+	out := log
+	if log.Name != nil {
+		v := *log.Name
+		out.Name = &v
+	}
+	if log.Cmd != nil {
+		v := *log.Cmd
+		out.Cmd = &v
+	}
+	if log.StartTime != nil {
+		v := *log.StartTime
+		out.StartTime = &v
+	}
+	if log.EndTime != nil {
+		v := *log.EndTime
+		out.EndTime = &v
+	}
+	if log.Stdout != nil {
+		v := *log.Stdout
+		out.Stdout = &v
+	}
+	if log.Stderr != nil {
+		v := *log.Stderr
+		out.Stderr = &v
+	}
+	if log.ExitCode != nil {
+		v := *log.ExitCode
+		out.ExitCode = &v
+	}
+	if log.SystemLogs != nil {
+		v := *log.SystemLogs
+		out.SystemLogs = &v
+	}
+	return out
+}
+
+// cloneTaskLogs returns a deep copy of a TaskLog slice (nil-safe), allocating
+// fresh pointers for each non-nil scalar field.
+func cloneTaskLogs(in []wes.TaskLog) []wes.TaskLog {
+	if in == nil {
+		return nil
+	}
+	out := make([]wes.TaskLog, len(in))
+	for i, tl := range in {
+		out[i] = tl
+		if tl.StartTime != nil {
+			v := *tl.StartTime
+			out[i].StartTime = &v
+		}
+		if tl.EndTime != nil {
+			v := *tl.EndTime
+			out[i].EndTime = &v
+		}
+		if tl.Stdout != nil {
+			v := *tl.Stdout
+			out[i].Stdout = &v
+		}
+		if tl.Stderr != nil {
+			v := *tl.Stderr
+			out[i].Stderr = &v
+		}
+		if tl.ExitCode != nil {
+			v := *tl.ExitCode
+			out[i].ExitCode = &v
+		}
+		if tl.Cmd != nil {
+			v := *tl.Cmd
+			out[i].Cmd = &v
+		}
+		if tl.SystemLogs != nil {
+			v := *tl.SystemLogs
+			out[i].SystemLogs = &v
+		}
+	}
+	return out
 }
 
 // cloneRunRequest returns a deep copy of req via a JSON round-trip. This keeps

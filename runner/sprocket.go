@@ -246,6 +246,15 @@ func (r *SprocketRunner) Status(backendID string) (wes.State, error) {
 	return MapTESStatus(status.Status), nil
 }
 
+// Logs returns the run's top-level log (the manager task's stdout/stderr/
+// exit/timing) and its per-task logs (one per nested TES task that carries the
+// turbine.run_id tag). The manager task is the Sprocket WDL engine; nested
+// tasks are the WDL tasks dispatched via Sprocket's TES backend.
+func (r *SprocketRunner) Logs(managerID string, runID string) (wes.Log, []wes.TaskLog, error) {
+	h := &tesLogsHelper{tes: r.tes}
+	return h.Logs(managerID, runID)
+}
+
 // buildTask assembles the top-level TES task whose single executor is the
 // Sprocket manager. configURL and paramsURL are the s3:// locations (set by
 // RunTask) of the run's rendered sprocket.toml and inputs.json; they are

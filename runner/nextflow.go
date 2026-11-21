@@ -127,6 +127,15 @@ func (r *NextflowRunner) Status(backendID string) (wes.State, error) {
 	return MapTESStatus(status.Status), nil
 }
 
+// Logs returns the run's top-level log (the manager task's stdout/stderr/
+// exit/timing) and its per-task logs (one per nested TES task that carries the
+// turbine.run_id tag). The manager task is the Nextflow run; nested tasks are
+// the workflow steps dispatched via the nf-ga4gh TES executor.
+func (r *NextflowRunner) Logs(managerID string, runID string) (wes.Log, []wes.TaskLog, error) {
+	h := &tesLogsHelper{tes: r.tes}
+	return h.Logs(managerID, runID)
+}
+
 // buildTask assembles the top-level TES task whose single executor is the
 // Nextflow manager. It mirrors the env contract in runner_images/nextflow/entrypoint.sh
 // and adds the v3 TES I/O declarations (Inputs/Outputs) that Funnel uses to
@@ -170,6 +179,14 @@ func (r *NextflowRunner) buildTask(task wes.RunRequest) tesclient.Task {
 		"WORKFLOW_URL":      workflowPath,
 		"NXF_LOCAL_SCRATCH": ContainerScratchPath,
 		"NXF_OUT":           ContainerOutPath,
+	}
+	// The WES run id, when present, is rendered into the TES executor config
+	// as `tes.tags { "turbine.run_id" = "<runID>" }` (see the entrypoint's
+	// __TES_TAGS__ placeholder) so the nested tasks it submits carry the tag.
+	// Turbine then enumerates them via ListTasks filtered on that tag to
+	// build the run's task_logs.
+	if runID := runIDFromTask(task); runID != "" {
+		env["TURBINE_RUN_ID"] = runID
 	}
 	// The Nextflow executor talks to TES from inside its container, so prefer
 	// the container-view address (RunnerEndpoint, e.g. host.docker.internal).

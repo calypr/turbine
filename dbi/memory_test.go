@@ -68,6 +68,66 @@ func TestMemoryAddGetUpdate(t *testing.T) {
 	}
 }
 
+func TestMemorySetLogRoundTrip(t *testing.T) {
+	db := NewMemory()
+	if err := db.Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	id, err := db.AddRun(wes.RunRequest{WorkflowType: "CWL", WorkflowUrl: "a.cwl"}, "nextflow")
+	if err != nil {
+		t.Fatalf("AddRun: %v", err)
+	}
+
+	stdout := "s3://funnel/runs/" + id + "/stdout.log"
+	stderr := "s3://funnel/runs/" + id + "/stderr.log"
+	exitCode := int32(0)
+	name := "nextflow-manager"
+	log := wes.Log{
+		Name:     &name,
+		Stdout:   &stdout,
+		Stderr:   &stderr,
+		ExitCode: &exitCode,
+	}
+	tasks := []wes.TaskLog{
+		{
+			Id:     "nested-1",
+			Name:   "CHECKSUM",
+			Stdout: &stdout,
+			Stderr: &stderr,
+		},
+	}
+
+	if err := db.SetLog(id, log, tasks); err != nil {
+		t.Fatalf("SetLog: %v", err)
+	}
+
+	got, err := db.GetRun(id)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if got.RunLog.Stdout == nil || *got.RunLog.Stdout != stdout {
+		t.Errorf("RunLog.Stdout = %v, want %q", got.RunLog.Stdout, stdout)
+	}
+	if len(got.TaskLogs) != 1 || got.TaskLogs[0].Id != "nested-1" {
+		t.Errorf("TaskLogs = %+v, want 1 task with id nested-1", got.TaskLogs)
+	}
+
+	// Mutating the returned copy must not affect stored state.
+	if got.RunLog.Stdout != nil {
+		*got.RunLog.Stdout = "mutated"
+	}
+	if got.TaskLogs[0].Id != "" {
+		got.TaskLogs[0].Id = "mutated"
+	}
+	again, _ := db.GetRun(id)
+	if again.RunLog.Stdout == nil || *again.RunLog.Stdout != stdout {
+		t.Errorf("stored log was mutated: %v", again.RunLog.Stdout)
+	}
+	if again.TaskLogs[0].Id != "nested-1" {
+		t.Errorf("stored task was mutated: %q", again.TaskLogs[0].Id)
+	}
+}
+
 func TestMemoryErrors(t *testing.T) {
 	db := NewMemory()
 	_ = db.Connect()

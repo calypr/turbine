@@ -12,7 +12,7 @@
 # See runner_images/nextflow/README.md for the full environment contract.
 
 ARG BASE_IMAGE=nextflow/nextflow
-ARG NEXTFLOW_VERSION=25.10.0
+ARG NEXTFLOW_VERSION=26.10.7
 FROM ${BASE_IMAGE}:${NEXTFLOW_VERSION}
 
 # Version of the nf-ga4gh plugin to bake into the image. The entrypoint pins

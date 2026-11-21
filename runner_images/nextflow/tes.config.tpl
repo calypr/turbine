@@ -33,4 +33,9 @@ tes {
     // to an integer before substitution.
     timeout      = __TES_TIMEOUT__
     __TES_AUTH__
+    // Spliced in by the entrypoint when TURBINE_RUN_ID is set — tags every
+    // nested TES task the executor submits with the WES run id, so Turbine can
+    // enumerate them (ListTasks tag filter) to build the run's task_logs.
+    // Left empty otherwise.
+    __TES_TAGS__
 }

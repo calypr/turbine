@@ -47,3 +47,9 @@ func (r *CromwellRunner) RunTask(task wes.RunRequest) (string, error) {
 func (r *CromwellRunner) Status(backendID string) (wes.State, error) {
 	return wes.UNKNOWN, fmt.Errorf("cromwell runner: Status not implemented")
 }
+
+// Logs implements [Runner]. Not yet implemented; returns an empty log and no
+// tasks (the runner cannot be dispatched).
+func (r *CromwellRunner) Logs(backendID string, runID string) (wes.Log, []wes.TaskLog, error) {
+	return wes.Log{}, nil, nil
+}

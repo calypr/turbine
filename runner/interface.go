@@ -25,6 +25,16 @@ type Runner interface {
 	// return generated_wes.UNKNOWN (with an error) when the backend cannot be
 	// reached.
 	Status(backendID string) (generated_wes.State, error)
+	// Logs returns the run's top-level log and its per-task logs. backendID
+	// identifies the manager task in this runner's backend; runID is the WES
+	// run id (read from the task's RunIDTag) used to enumerate nested tasks.
+	// The top-level log is the workflow run's own stdout/stderr, exit code, and
+	// timing; per-task logs are one entry per nested task (one per step of the
+	// workflow) with the same shape. The implementation may consult the backend
+	// (TES) for the manager task and its nested tasks. It is safe to call
+	// repeatedly; on backend error, it returns the error and partial/empty
+	// values.
+	Logs(backendID string, runID string) (generated_wes.Log, []generated_wes.TaskLog, error)
 	Version() string
 	// SetVersion overrides the version the runner advertises (e.g. the
 	// engine version configured for it). It is called by the WES server when

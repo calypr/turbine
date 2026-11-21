@@ -44,7 +44,7 @@ func s3cfg() config.S3Config {
 
 // assertTaskIOCommon checks the bits of a submitted task that should be present
 // regardless of S3 configuration (image + env).
-func assertTaskIOCommon(t *testing.T, last *map[string]any, tsURL string, workflowURL string) {
+func assertTaskIOCommon(t *testing.T, last *map[string]any, tsURL string, workflowURL string, wantRunID string) {
 	t.Helper()
 	execs, ok := (*last)["executors"].([]any)
 	if !ok || len(execs) != 1 {
@@ -73,6 +73,16 @@ func assertTaskIOCommon(t *testing.T, last *map[string]any, tsURL string, workfl
 	if env["NXF_OUT"] != ContainerOutPath {
 		t.Errorf("env NXF_OUT = %v, want %q", env["NXF_OUT"], ContainerOutPath)
 	}
+	// TURBINE_RUN_ID is only present when the task carries a RunIDTag, and it
+	// feeds the entrypoint's __TES_TAGS__ substitution so nested tasks are tagged.
+	gotRunID, hasRunID := env["TURBINE_RUN_ID"].(string)
+	if wantRunID == "" {
+		if hasRunID {
+			t.Errorf("env TURBINE_RUN_ID = %q, want absent (no RunIDTag)", gotRunID)
+		}
+	} else if !hasRunID || gotRunID != wantRunID {
+		t.Errorf("env TURBINE_RUN_ID = %v, want %q", env["TURBINE_RUN_ID"], wantRunID)
+	}
 }
 
 func TestNextflowRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
@@ -100,7 +110,7 @@ func TestNextflowRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 	// The env should still carry NXF/WORKFLOW_* (the runner contract), but NO
 	// NXF_S3_* vars (S3 unconfigured). NXF_WORK falls back to the local path
 	// since no S3 output destination is configured.
-	assertTaskIOCommon(t, last, ts.URL, ContainerPipelinePath)
+	assertTaskIOCommon(t, last, ts.URL, ContainerPipelinePath, "")
 	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
 	if env["NXF_WORK"] != ContainerWorkPath {
 		t.Errorf("env NXF_WORK = %v, want %q", env["NXF_WORK"], ContainerWorkPath)
@@ -156,7 +166,7 @@ func TestNextflowRunTaskDeclaresSingleFileWorkflowAsFileInput(t *testing.T) {
 	}
 
 	wantPath := ContainerPipelinePath + "/main.nf"
-	assertTaskIOCommon(t, last, ts.URL, wantPath)
+	assertTaskIOCommon(t, last, ts.URL, wantPath, "")
 	inputs, _ := (*last)["inputs"].([]any)
 	if len(inputs) != 1 {
 		t.Fatalf("expected 1 input, got %v", (*last)["inputs"])
@@ -197,7 +207,7 @@ func TestNextflowRunTaskDeclaresS3IO(t *testing.T) {
 		t.Fatalf("RunTask id = %q, want task-42", id)
 	}
 
-	assertTaskIOCommon(t, last, ts.URL, ContainerPipelinePath)
+	assertTaskIOCommon(t, last, ts.URL, ContainerPipelinePath, "run-42")
 	env, _ := (*last)["executors"].([]any)[0].(map[string]any)["env"].(map[string]any)
 	// A run id + S3 output destination means NXF_WORK is an s3:// URL under a
 	// "work/" prefix distinct from the published output's "runs/" prefix.
@@ -380,6 +390,125 @@ func TestNextflowStatusMapsTESState(t *testing.T) {
 	}
 	if state != wes.RUNNING {
 		t.Fatalf("Status = %q, want %q", state, wes.RUNNING)
+	}
+}
+
+// fakeTESWithLogs is a TES server that returns a manager task with a populated
+// log set and a ListTasks endpoint that returns one nested task. Used to pin
+// the Logs() behavior of the Nextflow runner.
+func fakeTESWithLogs(taskStatus string, managerID string, runID string) *httptest.Server {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ga4gh/tes/v1/tasks/"+managerID, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     managerID,
+			"name":   "nextflow-manager",
+			"state":  taskStatus,
+			"tags":   map[string]string{RunIDTag: runID},
+			"logs": []map[string]any{
+				{
+					"start_time":  "2026-01-01T00:00:00Z",
+					"end_time":    "2026-01-01T00:01:00Z",
+					"system_logs": []string{"host: worker-001"},
+					"logs": []map[string]any{
+						{
+							"start_time": "2026-01-01T00:00:01Z",
+							"end_time":   "2026-01-01T00:00:59Z",
+							"stdout":     "s3://funnel/runs/run-1/stdout.log",
+							"stderr":     "s3://funnel/runs/run-1/stderr.log",
+							"exit_code":  0,
+						},
+					},
+				},
+			},
+		})
+	})
+	mux.HandleFunc("/ga4gh/tes/v1/tasks", func(w http.ResponseWriter, r *http.Request) {
+		// ListTasks: return the manager and one nested task, both tagged with
+		// the run id.
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tasks": []map[string]any{
+				{
+					"id":    managerID,
+					"name":  "nextflow-manager",
+					"state": taskStatus,
+					"tags":  map[string]string{RunIDTag: runID},
+				},
+				{
+					"id":    "nested-1",
+					"name":  "CHECKSUM",
+					"state": taskStatus,
+					"tags":  map[string]string{RunIDTag: runID},
+					"logs": []map[string]any{
+						{
+							"logs": []map[string]any{
+								{
+									"start_time": "2026-01-01T00:00:02Z",
+									"end_time":   "2026-01-01T00:00:05Z",
+									"stdout":     "s3://funnel/runs/run-1/steps/CHECKSUM/stdout.log",
+									"stderr":     "s3://funnel/runs/run-1/steps/CHECKSUM/stderr.log",
+									"exit_code":  0,
+								},
+							},
+						},
+					},
+				},
+			},
+			"next_page_token": "",
+		})
+	})
+	return httptest.NewServer(mux)
+}
+
+func TestNextflowLogsReturnsManagerLogAndNestedTasks(t *testing.T) {
+	ts := fakeTESWithLogs("COMPLETE", "task-42", "run-1")
+	defer ts.Close()
+
+	r := NewNextflowRunner(config.NextflowConfig{Image: "quay.io/calypr/turbine-nextflow:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
+	if err := r.Setup(); err != nil {
+		t.Fatalf("Setup: %v", err)
+	}
+
+	log, tasks, err := r.Logs("task-42", "run-1")
+	if err != nil {
+		t.Fatalf("Logs: %v", err)
+	}
+
+	// Manager log assertions.
+	if log.Name == nil || *log.Name != "nextflow-manager" {
+		t.Errorf("log.Name = %v, want nextflow-manager", log.Name)
+	}
+	if log.Stdout == nil || *log.Stdout != "s3://funnel/runs/run-1/stdout.log" {
+		t.Errorf("log.Stdout = %v, want the s3:// URL", log.Stdout)
+	}
+	if log.Stderr == nil || *log.Stderr != "s3://funnel/runs/run-1/stderr.log" {
+		t.Errorf("log.Stderr = %v, want the s3:// URL", log.Stderr)
+	}
+	if log.ExitCode == nil || *log.ExitCode != 0 {
+		t.Errorf("log.ExitCode = %v, want 0", log.ExitCode)
+	}
+	if log.StartTime == nil || *log.StartTime != "2026-01-01T00:00:00Z" {
+		t.Errorf("log.StartTime = %v, want the fixture value", log.StartTime)
+	}
+	if log.EndTime == nil || *log.EndTime != "2026-01-01T00:01:00Z" {
+		t.Errorf("log.EndTime = %v, want the fixture value", log.EndTime)
+	}
+	if log.SystemLogs == nil || len(*log.SystemLogs) != 1 {
+		t.Errorf("log.SystemLogs = %v, want 1 entry", log.SystemLogs)
+	}
+
+	// Nested tasks: the manager (task-42) is excluded, nested-1 is included.
+	if len(tasks) != 1 {
+		t.Fatalf("len(tasks) = %d, want 1", len(tasks))
+	}
+	nested := tasks[0]
+	if nested.Id != "nested-1" {
+		t.Errorf("tasks[0].Id = %q, want nested-1", nested.Id)
+	}
+	if nested.Name != "CHECKSUM" {
+		t.Errorf("tasks[0].Name = %q, want CHECKSUM", nested.Name)
+	}
+	if nested.Stdout == nil || *nested.Stdout != "s3://funnel/runs/run-1/steps/CHECKSUM/stdout.log" {
+		t.Errorf("tasks[0].Stdout = %v, want the s3:// URL", nested.Stdout)
 	}
 }
 
