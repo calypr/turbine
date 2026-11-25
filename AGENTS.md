@@ -92,8 +92,7 @@ to build or run Turbine itself (generated bindings are committed).
    environment contract and the `tesTask` Turbine must emit.
 3. **Drive runners from config** (`image`/`server`/`version`/`TesServer`) in
    `server/runner_setup.go` (including a `proxy` branch, which is still missing).
-4. **A Postgres `dbi.Database` impl** — the in-memory one is the reference.
-5. **Hygiene:** Makefile refs to non-existent
+4. **Hygiene:** Makefile refs to non-existent
    `tests/endpoints` and `scripts/run_coverage.sh`; LDFLAGS `-X` the
    `internal/version` package (not present in-tree — harmless no-op today).
 

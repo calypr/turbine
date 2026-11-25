@@ -82,9 +82,14 @@ func IsTerminalState(state wes.State) bool {
 // nil Database (with a nil error) when no backend is configured, so callers may
 // fall back to an in-memory store.
 func StartDatabase(conf config.DatabaseConfig) (Database, error) {
-	if conf.Memory != nil {
+	switch {
+	case conf.Postgres != nil:
+		db := NewPostgres(conf.Postgres.DSN)
+		return db, db.Connect()
+	case conf.Memory != nil:
 		db := NewMemory()
 		return db, db.Connect()
+	default:
+		return nil, nil
 	}
-	return nil, nil
 }

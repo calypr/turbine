@@ -158,6 +158,11 @@ DEFAULTS: Dict[str, Any] = {
     "host_s3_endpoint": "auto",
     "runner_s3_endpoint": "auto",
     "funnel_http_port": 8000,
+    "postgres_port": 5432,
+    "postgres_user": "postgres",
+    "postgres_pass": "turbine",
+    "postgres_db": "turbine",
+    "postgres_image": "postgres:16-alpine",
     "funnel_rpc_port": 9090,
     # verbose: enable DEBUG-level harness logging (the turbine server itself
     # already logs at slog.LevelDebug to its log file). log_tail: number of log

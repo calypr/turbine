@@ -31,6 +31,16 @@ tes:
 #   output_bucket: funnel
 #   output_prefix: turbine
 
+# database: Selects the persistence backend for run state. Leave unset to use
+# the in-memory store (runs are lost when the process exits). Set exactly one:
+#   database:
+#     memory: {}
+#   or, for durable storage, a Postgres instance (created on connect — no
+#   separate migration step):
+#   database:
+#     postgres:
+#       dsn: postgres://turbine:turbine@127.0.0.1:5432/turbine?sslmode=disable
+
 engines:
   nextflow:
     nextflow:
