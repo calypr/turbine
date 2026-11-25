@@ -61,11 +61,11 @@ func fakeTESWithLogs(taskStatus string, taskID string, tags map[string]string) (
 					SystemLogs: []string{"host: worker-001"},
 					Logs: []*ExecutorLog{
 						{
-							StartTime:  "2026-01-01T00:00:01Z",
-							EndTime:    "2026-01-01T00:00:29Z",
-							Stdout:     "s3://bucket/runs/run-1/out.stdout",
-							Stderr:     "s3://bucket/runs/run-1/out.stderr",
-							ExitCode:   0,
+							StartTime: "2026-01-01T00:00:01Z",
+							EndTime:   "2026-01-01T00:00:29Z",
+							Stdout:    "s3://bucket/runs/run-1/out.stdout",
+							Stderr:    "s3://bucket/runs/run-1/out.stderr",
+							ExitCode:  0,
 						},
 					},
 				},

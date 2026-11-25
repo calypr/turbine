@@ -520,9 +520,9 @@ func TestGetRunLogServesCapturedLogs(t *testing.T) {
 		t.Fatalf("GetRunLog status = %d, want 200: %s", logResp.Code, logResp.Body.String())
 	}
 	var runLog struct {
-		RunID   string `json:"run_id"`
-		State   string `json:"state"`
-		RunLog  *struct {
+		RunID  string `json:"run_id"`
+		State  string `json:"state"`
+		RunLog *struct {
 			Name     *string `json:"name"`
 			Stdout   *string `json:"stdout"`
 			Stderr   *string `json:"stderr"`

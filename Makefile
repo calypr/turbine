@@ -103,6 +103,19 @@ gen-client:
 	$(OAPI_CODEGEN) -config "$(CLIENT_OAPI_WES_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > apigen/client/wes/wes.gen.go; \
 	echo "Generated WES client bindings into ./apigen/client/wes/wes.gen.go";
 
+.PHONY: fmt
+fmt:
+	gofmt -l -w .
+
+.PHONY: fmt-check
+fmt-check:
+	@files=$$(gofmt -l .); \
+	if [[ -n "$$files" ]]; then \
+	  echo "Files not formatted with gofmt:"; \
+	  printf "%s\n" "$$files"; \
+	  exit 1; \
+	fi
+
 .PHONY: test
 test:
 	GOCACHE="$(GOCACHE)" go clean -testcache
