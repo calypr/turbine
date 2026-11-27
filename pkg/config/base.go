@@ -76,6 +76,7 @@ type EngineConfig struct {
 	Galaxy    *GalaxyConfig    `json:"galaxy"`
 	Cromwell  *CromwellConfig  `json:"cromwell"`
 	Sprocket  *SprocketConfig  `json:"sprocket"`
+	Toil      *ToilConfig      `json:"toil"`
 	Proxy     *ProxyConfig     `json:"proxy"`
 }
 
@@ -96,6 +97,10 @@ type CromwellConfig struct {
 }
 
 type SprocketConfig struct {
+	Image string `json:"image"`
+}
+
+type ToilConfig struct {
 	Image string `json:"image"`
 }
 

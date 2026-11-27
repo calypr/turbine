@@ -200,7 +200,8 @@ DEFAULTS: Dict[str, Any] = {
 
 RUNNER_IMAGES = {
     "nextflow": "quay.io/calypr/turbine-nextflow:local",
-    "sprocket": "quay.io/calypr/turbine-sprocket:local"
+    "sprocket": "quay.io/calypr/turbine-sprocket:local",
+    "toil": "quay.io/calypr/turbine-toil:local"
 }
 
 # The runner container reaches the host's S2/Funnel via an address that depends

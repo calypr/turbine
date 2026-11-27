@@ -28,6 +28,8 @@ func (s *WESServer) SetupRunners(cfg config.Config) {
 			r = runner.NewCromwellRunner(*ec.Cromwell)
 		} else if ec.Sprocket != nil {
 			r = runner.NewSprocketRunner(*ec.Sprocket, cfg.Tes, cfg.S3)
+		} else if ec.Toil != nil {
+			r = runner.NewToilRunner(*ec.Toil, cfg.Tes, cfg.S3)
 		} else if ec.Snakemake != nil {
 			r = runner.NewSnakemakeRunner(*ec.Snakemake)
 		}
@@ -45,6 +47,8 @@ func (s *WESServer) SetupRunners(cfg config.Config) {
 			case *runner.CromwellRunner:
 				rr.VersionString = ec.Version
 			case *runner.SprocketRunner:
+				rr.VersionString = ec.Version
+			case *runner.ToilRunner:
 				rr.VersionString = ec.Version
 			case *runner.SnakemakeRunner:
 				rr.VersionString = ec.Version

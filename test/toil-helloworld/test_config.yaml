@@ -1,0 +1,27 @@
+# Toil CWL hello-world: exercises the Toil runner end-to-end
+# (staging -> WES submit -> poll -> output verification).
+engine: toil
+workflow_type: CWL
+workflow_type_version: "v1.0"
+
+# Local files to stage into S3 (resolved relative to this file's directory).
+staging:
+  - file: hello_world.cwl
+    dest: s3://funnel/pipeline/hello_world.cwl
+
+# The workflow to submit (must match one of the staging dests).
+workflow: s3://funnel/pipeline/hello_world.cwl
+
+# WES workflow_params: the CWL `message` input.
+inputs:
+  message: "Hello World from Toil + Turbine"
+
+# Expected output FILENAMES that must exist somewhere under the run's output
+# dir (the CWL writes output.txt to $(runtime.outdir), which Toil's --outdir
+# maps to the run's S3 output dir).
+outputs:
+  - output.txt
+
+# The Toil TES batch system does not tag nested tasks, so task_logs is empty by
+# design — do NOT require it here (matches the Sprocket runner).
+expect_tasks: false

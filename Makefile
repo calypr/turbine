@@ -425,4 +425,60 @@ runner-sprocket-clean:
 	rm -rf "$(RUNNER_TEST_WORKSPACE)"; \
 	echo "Cleaned runner image and test workspace"
 
-runner-images: runner-echo runner-sprocket runner-nextflow
+# =============================================================================
+# Toil runner
+#
+# A CWL runner built FROM a python:3.12 base with Toil 7 + the TES batch system
+# plugin (toil-batch-system-tes). It runs a CWL workflow (fetched by URL at
+# runtime) through `toil-cwl-runner --batchSystem tes` against a TES endpoint
+# (typically Funnel). See runner_images/toil/README.md for the full environment
+# contract. Unlike Nextflow/Sprocket, the Toil runner image name is baked into
+# the image (TOIL_APPLIANCE_SELF) so Funnel runs the nested step workers from a
+# local image — the build tag MUST match that name.
+# =============================================================================
+RUNNER_TOIL_DIR ?= runner_images/toil
+RUNNER_TOIL_IMAGE ?= quay.io/calypr/turbine-toil
+RUNNER_TOIL_TAG ?= local
+RUNNER_TOIL_BASE ?= python:3.12-slim
+
+.PHONY: runner-toil
+runner-toil:
+	@set -euo pipefail; \
+	if ! command -v docker >/dev/null 2>&1; then \
+	  echo "ERROR: docker is required for 'make runner-toil'."; \
+	  exit 1; \
+	fi; \
+	echo "Building Toil runner image $(RUNNER_TOIL_IMAGE):$(RUNNER_TOIL_TAG) (base $(RUNNER_TOIL_BASE))..."; \
+	docker build \
+	  --build-arg BASE_IMAGE="$(RUNNER_TOIL_BASE)" \
+	  --build-arg TOIL_IMAGE="$(RUNNER_TOIL_IMAGE):$(RUNNER_TOIL_TAG)" \
+	  -t "$(RUNNER_TOIL_IMAGE):$(RUNNER_TOIL_TAG)" \
+	  "$(RUNNER_TOIL_DIR)"; \
+	echo "Built $(RUNNER_TOIL_IMAGE):$(RUNNER_TOIL_TAG)"
+
+# End-to-end test: the runner runs a CWL hello-world through `toil-cwl-runner
+# --batchSystem tes` against a local Funnel TES server and asserts the emitted
+# output. The image is built on demand (rebuild it with 'make runner-toil'
+# after changing the Dockerfile/entrypoint).
+.PHONY: runner-toil-local
+runner-toil-local:
+	@set -euo pipefail; \
+	if ! docker image inspect "$(RUNNER_TOIL_IMAGE):$(RUNNER_TOIL_TAG)" >/dev/null 2>&1; then \
+	  $(MAKE) runner-toil; \
+	fi; \
+	echo "Running Toil runner end-to-end (CWL hello-world via TES) against a local Funnel TES server..."; \
+	python3 test/test-runner.py \
+	  --runner-image "$(RUNNER_TOIL_IMAGE):$(RUNNER_TOIL_TAG)" \
+	  --workdir "$(RUNNER_TEST_WORKSPACE)" \
+	  test toil-helloworld
+
+.PHONY: runner-toil-clean
+runner-toil-clean:
+	@set -euo pipefail; \
+	echo "Cleaning Toil runner artifacts..."; \
+	docker image rm "$(RUNNER_TOIL_IMAGE):$(RUNNER_TOIL_TAG)" >/dev/null 2>&1 || true; \
+	rm -rf "$(RUNNER_TEST_WORKSPACE)"; \
+	docker rm -f turbine-runner-toil-test >/dev/null 2>&1 || true; \
+	echo "Cleaned runner image, test workspace, and any test container"
+
+runner-images: runner-echo runner-sprocket runner-nextflow runner-toil
