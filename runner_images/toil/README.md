@@ -71,7 +71,7 @@ docker run --rm \
   -v /path/to/out:/turbine/outputs:rw \
   -e TES_ENDPOINT="http://127.0.0.1:8000" \
   -e WORKFLOW_URL="/turbine/pipeline/hello_world.cwl" \
-  -e TOIL_INPUTS='[{"message": "Hello World"}]' \
+  -e TOIL_INPUTS='{"message": "Hello World"}' \
   quay.io/calypr/turbine-toil:local
 ```
 
@@ -117,7 +117,7 @@ the Toil runner, it emits a task shaped like the following. The
         "TOIL_OUT": "/turbine/outputs",
         "TOIL_WORKDIR": "/turbine/scratch",
         "TOIL_INPUTS_PATH": "/turbine/scratch/inputs.yaml",
-        "TOIL_INPUTS": "[{\"message\": \"Hello World\"}]"
+        "TOIL_INPUTS": "{\"message\": \"Hello World\"}"
       },
       "ignoreError": false
     }
@@ -140,6 +140,8 @@ Notes for the bridge author:
   worker's job into its TES command (`pack_job`), so the workers never read it.
   It is therefore a local file store, not an S3 one — the S3 job store (`aws:`)
   requires AWS SDB, which a bare S3 backend does not implement.
-- `TOIL_INPUTS` carries the CWL job inputs (the WES `workflow_params`) as a JSON
-  array (cwltool's job-file shape for a CommandLineTool); the entrypoint writes
-  it to `TOIL_INPUTS_PATH` and passes it as `toil-cwl-runner`'s job file.
+- `TOIL_INPUTS` carries the CWL job inputs (the WES `workflow_params`) as a
+  **JSON object** (a plain dictionary keyed by input name — the cwltool job-file
+  shape for a CommandLineTool, matching `tes_examples/toil/example-job.yaml`).
+  cwltool rejects a JSON *array* here. The entrypoint writes it to `TOIL_INPUTS_PATH`
+  and passes it as `toil-cwl-runner`'s job file.
