@@ -48,3 +48,9 @@ engines:
   sprocket:
     sprocket:
       image: quay.io/calypr/turbine-sprocket:local
+  # toil: CWL workflows run through `toil-cwl-runner --batchSystem tes`. Like
+  # Nextflow/Sprocket it only needs the runner image; the TES endpoint comes
+  # from the global `tes:` block above.
+  # toil:
+  #   toil:
+  #     image: quay.io/calypr/turbine-toil:local

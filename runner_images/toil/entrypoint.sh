@@ -38,6 +38,20 @@ set -euo pipefail
 log() { printf '[turbine-toil-runner] %s\n' "$*" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
+# --- nested Toil worker dispatch --------------------------------------------
+# This image is BOTH the manager (Funnel runs it with no args to start
+# toil-cwl-runner) and the nested CWL-step worker (the toil-batch-system-tes
+# plugin launches each step as a TES task whose executor command is
+# ['_toil_contained_executor', <base64 job>]). Because this script is the
+# image ENTRYPOINT, Docker passes that command as ARGUMENTS to us, so the
+# worker arrives here with $1 == _toil_contained_executor. A real Toil
+# appliance has no ENTRYPOINT, so the worker command runs directly; we mirror
+# that by exec'ing the worker command verbatim instead of running the manager
+# flow (which would fail on the manager-only TES_ENDPOINT/WORKFLOW_URL below).
+if [ "${1:-}" = "_toil_contained_executor" ]; then
+    exec "$@"
+fi
+
 # --- required ---------------------------------------------------------------
 : "${TES_ENDPOINT:?TES_ENDPOINT is required (e.g. http://127.0.0.1:8000)}"
 : "${WORKFLOW_URL:?WORKFLOW_URL is required (local path of a CWL file)}"

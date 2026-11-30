@@ -18,18 +18,31 @@ package runner
 //     therefore empty by design (only the top-level `run_log` populates) — the
 //     same situation as Sprocket/Crankshaft.
 //
-//  2. The plugin copies the manager's environment onto every nested worker
-//     (`environment = self.environment.copy()`), and runs each worker from
-//     `applianceSelf()` (the image named by TOIL_APPLIANCE_SELF). So the
-//     runner image sets TOIL_APPLIANCE_SELF to its own name (so Funnel can run
-//     the workers from a local image), and the manager's job-store path — set in
-//     the env below — is visible to every worker.
+//  2. The plugin builds each nested worker's TES task env from Toil's own
+//     curated `self.environment` (TOIL_*, OMP_NUM_THREADS, ...) — NOT from the
+//     manager's full `os.environ` — and runs each worker from `applianceSelf()`
+//     (the image named by TOIL_APPLIANCE_SELF). So the runner image sets
+//     TOIL_APPLIANCE_SELF to its own name (so Funnel can run the workers from a
+//     local image), and its `sitecustomize.py` forwards the manager's `AWS_*`
+//     vars into every worker's env (see that file for why).
+//
+//  3. Each nested worker calls `Toil.resumeJobStore(<locator>)`, so the job
+//     store MUST be visible to every worker container. A local `file:` store is
+//     only visible if the TES server mounts it into workers (Funnel advertises
+//     no matching `file://` storage, so it does not) — that would require a
+//     shared filesystem, which Turbine deliberately avoids. Instead the job
+//     store lives in object storage: an `aws:` store (Toil 9's S3-only
+//     AWSJobStore, reachable via AWS_ENDPOINT_URL at the S2/MinIO endpoint).
+//     The manager and every worker resume the same S3 store, so no shared
+//     mount is needed. When S3 is not configured the runner falls back to a
+//     local store, which only works for single-process CWL (no nested workers).
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/calypr/turbine/pkg/client/tes"
@@ -46,10 +59,10 @@ import (
 //   - /turbine/outputs            DIRECTORY output (Toil's --outdir; Funnel
 //     uploads to S3 when a destination is configured, rw).
 //   - /turbine/scratch            the runner's rw working space: the manager's
-//     cwd + TMPDIR, the rendered CWL job file (TOIL_INPUTS_PATH), and the Toil
-//     job store (TOIL_JOB_STORE). The job store is the manager's own
-//     bookkeeping (workers do not read it — see buildTask); a subdirectory of
-//     this single rw volume, so no separate volume is declared for it.
+//     cwd + TMPDIR and the rendered CWL job file (TOIL_INPUTS_PATH). When S3 is
+//     configured the Toil job store is an `aws:` (object-storage) locator and
+//     nothing Toil-owned lives here; only in the no-S3 fallback does the local
+//     job store (TOIL_JOB_STORE) land as a subdirectory of this rw volume.
 const (
 	// ToilPipelinePath is the dir Funnel materializes the s3:// CWL under.
 	ToilPipelinePath = "/turbine/pipeline"
@@ -90,14 +103,14 @@ type ToilRunner struct {
 
 // NewToilRunner builds a ToilRunner from its config, the global TES endpoint,
 // and the shared S3 config.
-func NewToilRunner(conf config.ToilConfig, tes config.TesConfig, s3 config.S3Config) *ToilRunner {
+func NewToilRunner(conf config.ToilConfig, tesConfig config.TesConfig, s3 config.S3Config) *ToilRunner {
 	return &ToilRunner{
 		VersionString:     "latest",
 		Image:             conf.Image,
-		TesEndpoint:       tes.Endpoint,
-		TesRunnerEndpoint: tes.RunnerEndpoint,
+		TesEndpoint:       tesConfig.Endpoint,
+		TesRunnerEndpoint: tesConfig.RunnerEndpoint,
 		S3:                s3,
-		tes:               tes.NewClient(tes.Endpoint),
+		tes:               tes.NewClient(tesConfig.Endpoint),
 	}
 }
 
@@ -185,18 +198,34 @@ func (r *ToilRunner) buildTask(task wes.RunRequest) tes.Task {
 		env["TES_ENDPOINT"] = r.TesRunnerEndpoint
 	}
 
-	// Job store: a local file job store (the manager's own bookkeeping). This is
-	// the Toil 7 default and is sufficient for the TES plugin because each
-	// worker's job is inlined into its TES command via pack_job (a base64
-	// pickled dict) — workers do not read the manager's job store to recover
-	// their work, so the store does not need to be shared across containers.
-	// The alternative, an S3 job store (aws:<region>:<prefix>), does not work
-	// against a bare S3 backend like S2/MinIO: Toil 7's AWSJobStore binds an AWS
-	// SDB domain (self.db = boto3_session.client("sdb", ...)) which S2 does not
-	// implement (Method Not Allowed). So we keep the local store always; this
-	// matches tes_examples/toil/run-tes.sh, which runs against Funnel with a
-	// local --jobStore and relies on the same per-task inlining.
-	env["TOIL_JOB_STORE"] = ToilJobStorePath
+	// Job store. Each nested TES worker calls resumeJobStore(<locator>), so the
+	// store must be visible to every worker container. When S3 is configured we
+	// use an `aws:` store (Toil 9's S3-only AWSJobStore) pointed at the object
+	// store via AWS_ENDPOINT_URL: the manager and every worker resume the same
+	// S3 store, so no shared filesystem is needed (Turbine's requirement). The
+	// bucket Toil derives is "<name>--toil"; the run id (e.g. "run-1") is a
+	// valid name and Toil creates the bucket on first use. When S3 is not
+	// configured we fall back to a local file store, which only works for
+	// single-process CWL (no nested workers can see it).
+	if r.S3.AccessKey != "" && r.S3.Endpoint != "" {
+		region := r.S3.Region
+		if region == "" {
+			region = "us-east-1"
+		}
+		// The container reaches the object store via the runner-view address
+		// (RunnerEndpoint, e.g. host.docker.internal); fall back to Endpoint.
+		endpoint := r.S3.Endpoint
+		if r.S3.RunnerEndpoint != "" {
+			endpoint = r.S3.RunnerEndpoint
+		}
+		env["TOIL_JOB_STORE"] = "aws:" + region + ":" + toilJobStoreName(runIDFromTask(task))
+		env["AWS_ACCESS_KEY_ID"] = r.S3.AccessKey
+		env["AWS_SECRET_ACCESS_KEY"] = r.S3.SecretKey
+		env["AWS_DEFAULT_REGION"] = region
+		env["AWS_ENDPOINT_URL"] = endpoint
+	} else {
+		env["TOIL_JOB_STORE"] = ToilJobStorePath
+	}
 
 	// CWL job inputs (the WES workflow_params) as a JSON string. The entrypoint
 	// writes it to TOIL_INPUTS_PATH and passes it as toil-cwl-runner's job file.
@@ -256,4 +285,29 @@ func (r *ToilRunner) buildTask(task wes.RunRequest) tes.Task {
 // shared between the dispatch side and the WES GetRunLog handler.
 func (r *ToilRunner) OutputDirFor(runID string) string {
 	return r.S3.RunOutputDir(runID)
+}
+
+// toilJobStoreName derives the Toil `aws:` job-store name for a run. Toil turns
+// this into the bucket "<name>--toil", so it must be a valid S3 bucket-name
+// fragment: lowercase alphanumerics and hyphens, 3-63 chars, no leading/trailing
+// hyphen. The run id (e.g. "run-1") already qualifies; sanitize defensively and
+// fall back to a fixed name when it is empty.
+func toilJobStoreName(runID string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(runID) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('-')
+		}
+	}
+	name := strings.Trim(b.String(), "-")
+	if len(name) < 3 {
+		name = "turbine-toil"
+	}
+	if len(name) > 56 {
+		name = strings.Trim(name[:56], "-")
+	}
+	return name
 }

@@ -17,7 +17,8 @@ make runner-sprocket
 python3 test/test-runner.py test sprocket-checksum
 ```
 
-Build both images before using `make test-runner` to run the whole suite.
+The full `make test-runner` suite also discovers the Toil case. See the
+[Toil integration test prerequisites](../runner_images/toil/README.md#local-integration-test).
 Use `python3 test/test-runner.py --list` to list the available cases.
 Each `test/*/test_config.yaml` describes what to stage, submit, and verify.
 

@@ -32,15 +32,18 @@ back to Funnel, which spawns a per-step container running **this** image (via
 > top-level `run_log` (the manager task) is populated. This matches the Sprocket
 > runner's behavior (see `DEVELOP.md` → "Workflow log capture").
 >
-> **The job store is local to the manager container.** The plugin inlines each
-> worker's job into its TES command (`pack_job` → a base64-encoded pickled dict
-> passed as the `_toil_contained_executor` argument), so the workers do not read
-> the manager's job store to recover their work. The Toil 7 S3 job store
-> (`aws:<region>:<prefix>`) is *not* usable against a bare S3 backend like
-> S2/MinIO: it binds an AWS SDB domain (`boto3_session.client("sdb", ...)`)
-> which such backends do not implement (`Method Not Allowed`). The runner
-> therefore always uses a local file job store (a subdir of the scratch volume),
-> exactly as the proven `tes_examples/toil/run-tes.sh` does.
+> **The job store lives in object storage (`aws:`).** Turbine's goal is that
+> runners work through object storage, not shared filesystem mounts, so the
+> runner points Toil at an **`aws:` (S3) job store** (Toil 9's S3-only
+> `AWSJobStore`, reached via `AWS_ENDPOINT_URL` at the S2/MinIO endpoint). Each
+> nested worker calls `Toil.resumeJobStore(<locator>)`, so the store must be
+> visible to every worker container — object storage is what makes that work
+> without a shared mount. This requires **Toil 9**: Toil 7's `AWSJobStore` binds
+> an AWS SDB domain (`boto3_session.client("sdb", ...)`) that S2/MinIO do not
+> implement, so a Toil 7 S3 store cannot be created against them. When S3 is
+> *not* configured the runner falls back to a local file job store (a subdir of
+> the scratch volume), which only works for single-process CWL (no nested
+> workers).
 
 ## Build
 
@@ -59,7 +62,7 @@ make runner-toil
 > build must tag the image with that same name so Funnel can run the workers
 > from a local image. The `make runner-toil` target does this.
 >
-> **Python 3.12.** Toil 7 + the CWL runner are incompatible with Python 3.13
+> **Python 3.12.** Toil + the CWL runner are incompatible with Python 3.13
 > (see `tes_examples/toil/README.md`), so the base is pinned to `python:3.12`.
 
 ## Run
@@ -81,21 +84,45 @@ docker run --rm \
 | -------------------- | -------- | ---------------------- | ----------- |
 | `TES_ENDPOINT`       | **yes**  | —                      | TES/Funnel base URL, no trailing slash. Passed to Toil as `--tesEndpoint`. |
 | `WORKFLOW_URL`       | **yes**  | —                      | Local path of the CWL (Funnel materializes the `s3://` CWL here). |
-| `TOIL_JOB_STORE`     | no       | `$TOIL_WORKDIR/jobstore` | The Toil job store (local file store, a subdir of the rw scratch volume). The manager's own bookkeeping — workers get their jobs inline (see note below). |
+| `TOIL_JOB_STORE`     | no       | `$TOIL_WORKDIR/jobstore` | The Toil job store locator. Turbine sets this to an `aws:<region>:<name>` object-storage store when S3 is configured (and also sets the `AWS_*` vars below); the default local path is only used as a no-S3 fallback for single-process CWL. |
 | `TOIL_OUT`           | no       | `/turbine/outputs`     | Toil `--outdir`. |
 | `TOIL_WORKDIR`       | no       | `/turbine/scratch`     | rw scratch dir for cwd + TMPDIR + the job file. |
 | `TOIL_INPUTS`        | no       | —                      | CWL job inputs as a JSON string; written to `TOIL_INPUTS_PATH` and passed as the job file. |
 | `TOIL_INPUTS_PATH`   | no       | `$TOIL_WORKDIR/inputs.yaml` | Where `TOIL_INPUTS` is written. |
 | `TOIL_CLEAN`         | no       | `onSuccess`            | Toil `--clean` mode. |
 | `TES_USER` / `TES_PASSWORD` | no | —          | Basic auth for the TES endpoint (optional; local Funnel needs none). |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_DEFAULT_REGION` / `AWS_ENDPOINT_URL` | no | — | Set by Turbine when S3 is configured, so the `aws:` job store resolves against the S3-compatible endpoint. The image's `sitecustomize.py` copies every `AWS_*` var from the manager into each nested worker's env, so workers can resume the same store. |
 | `DEBUG`              | no       | `0`                    | `1` for verbose Toil logging. |
 
-The job store is always local (a subdir of the rw scratch volume). The runner
-does **not** set any `AWS_*` env: the Toil 7 S3 job store requires AWS SDB,
-which a bare S3 backend (S2/MinIO) does not implement, so the runner never
-attempts an S3 job store. S3 reachability is only needed for the run's *output*
-destination (the `s3://` `outputs` declaration Funnel uploads after the run),
-which Funnel itself handles with its own S3 config.
+When S3 is configured the runner emits an `aws:<region>:<name>` job store (name
+derived from the run id; Toil derives the bucket as `<name>--toil`) plus the
+`AWS_*` vars above, and the manager and every nested worker share that store
+over object storage. Without S3 config the runner falls back to a local file
+store under the scratch volume, which cannot be seen by nested workers and so
+only supports single-process CWL. The run's *output* destination (the `s3://`
+`outputs` declaration Funnel uploads after the run) is handled by Funnel with
+its own S3 config, independent of the job store.
+
+## Local integration test
+
+The Toil runner uses an S3 job store shared by the manager and its TES workers.
+With stock Toil 9, connecting to S2 requires support for the bucket operations
+Toil performs when it creates that job store. The upstream Toil fix is still
+under review. [DataBiosphere/toil#5723](https://github.com/DataBiosphere/toil/pull/5723)
+
+To run the CWL fixture with a locally patched S2, set `S2_PATCH` to your patch
+when building S2, or provide a compatible S2 binary in the test harness workdir.
+The harness's default patch path is `test/patches/s2-bucket-subresource-noop.patch`.
+That file is absent from the branch.
+
+```bash
+make build
+make runner-toil
+make runner-toil-local
+```
+
+For a failing run, use the WES run log to inspect executor stderr.
+[Inspect a live stack](../../docs/local-runner-tests.md#inspect-a-live-stack)
 
 ## For the Turbine WES→TES bridge
 
@@ -113,7 +140,11 @@ the Toil runner, it emits a task shaped like the following. The
       "env": {
         "TES_ENDPOINT": "http://funnel:8000",
         "WORKFLOW_URL": "/turbine/pipeline/hello_world.cwl",
-        "TOIL_JOB_STORE": "/turbine/scratch/jobstore",
+        "TOIL_JOB_STORE": "aws:us-east-1:turbine-run-0001",
+        "AWS_ACCESS_KEY_ID": "s2user",
+        "AWS_SECRET_ACCESS_KEY": "s2pass",
+        "AWS_DEFAULT_REGION": "us-east-1",
+        "AWS_ENDPOINT_URL": "http://host.docker.internal:9000",
         "TOIL_OUT": "/turbine/outputs",
         "TOIL_WORKDIR": "/turbine/scratch",
         "TOIL_INPUTS_PATH": "/turbine/scratch/inputs.yaml",
@@ -135,11 +166,15 @@ the Toil runner, it emits a task shaped like the following. The
 
 Notes for the bridge author:
 
-- `TOIL_JOB_STORE` is the **manager's local** job store (a subdir of the rw
-  scratch volume). It is *not* shared with the workers: the plugin inlines each
-  worker's job into its TES command (`pack_job`), so the workers never read it.
-  It is therefore a local file store, not an S3 one — the S3 job store (`aws:`)
-  requires AWS SDB, which a bare S3 backend does not implement.
+- `TOIL_JOB_STORE` is an **`aws:<region>:<name>` object-storage locator** when S3
+  is configured (Turbine derives `<name>` from the run id; Toil derives the
+  bucket as `<name>--toil`). The manager creates it and every nested worker
+  resumes the same store over S3, so no shared filesystem is needed. The
+  `AWS_*` vars above point boto3 at the S3-compatible endpoint; the image's
+  `sitecustomize.py` forwards them from the manager to each worker (Toil does
+  not forward arbitrary manager env on its own). Only when S3 is *not*
+  configured does the runner fall back to a local file store, which supports
+  single-process CWL only.
 - `TOIL_INPUTS` carries the CWL job inputs (the WES `workflow_params`) as a
   **JSON object** (a plain dictionary keyed by input name — the cwltool job-file
   shape for a CommandLineTool, matching `tes_examples/toil/example-job.yaml`).

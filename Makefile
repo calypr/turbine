@@ -428,7 +428,7 @@ runner-sprocket-clean:
 # =============================================================================
 # Toil runner
 #
-# A CWL runner built FROM a python:3.12 base with Toil 7 + the TES batch system
+# A CWL runner built FROM a python:3.12 base with Toil 9 + the TES batch system
 # plugin (toil-batch-system-tes). It runs a CWL workflow (fetched by URL at
 # runtime) through `toil-cwl-runner --batchSystem tes` against a TES endpoint
 # (typically Funnel). See runner_images/toil/README.md for the full environment

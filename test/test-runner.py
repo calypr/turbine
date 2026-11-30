@@ -155,7 +155,8 @@ DEFAULTS: Dict[str, Any] = {
     "workdir": str(DEFAULT_WORKDIR),
     "s2_workdir": os.environ.get("S2_WORKDIR", str(REPO_ROOT / ".s2")),
     "s2_repo": os.environ.get("S2_REPO", "https://github.com/mojatter/s2"),
-    "s2_commit": os.environ.get("S2_COMMIT", "v0.33.0"),
+    "s2_commit": os.environ.get("S2_COMMIT", "v0.39.0"),
+    "s2_patch": os.environ.get("S2_PATCH", "test/patches/s2-bucket-subresource-noop.patch"),
     "s2_src": os.environ.get("S2_SRC", ""),
     "s2_build": os.environ.get("S2_BUILD", ""),
     "s2_console": os.environ.get("S2_CONSOLE", "0") == "1",
@@ -564,6 +565,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--s2-workdir", dest="s2_workdir")
     parser.add_argument("--s2-repo", dest="s2_repo")
     parser.add_argument("--s2-commit", dest="s2_commit")
+    parser.add_argument("--s2-patch", dest="s2_patch",
+                        help="Patch file applied to the S2 source before building (empty to skip).")
     parser.add_argument("--s2-src", dest="s2_src")
     parser.add_argument("--s2-build", dest="s2_build")
     parser.add_argument("--s2-console", action="store_true", default=None, dest="s2_console")
@@ -891,6 +894,19 @@ class S2Runner(ProcessRunner):
             subprocess.run(["git", "clone", "--quiet", "--no-checkout", args.s2_repo, str(source)], check=True)
         subprocess.run(["git", "-C", str(source), "fetch", "--quiet", "--depth", "1", "origin", args.s2_commit], check=True)
         subprocess.run(["git", "-C", str(source), "checkout", "--quiet", "--force", "FETCH_HEAD"], check=True)
+        # Apply the local patch set (default: bucket-subresource no-ops needed by
+        # the Toil runner's S3 job store; see test/patches/). Set S2_PATCH/--s2-patch
+        # to "" to build pristine upstream S2.
+        patch = getattr(args, "s2_patch", "") or ""
+        if patch:
+            patch_path = Path(patch)
+            if not patch_path.is_absolute():
+                patch_path = REPO_ROOT / patch_path
+            if not patch_path.is_file():
+                raise FileNotFoundError(f"S2 patch file is missing: {patch_path}")
+            subprocess.run(["git", "-C", str(source), "apply", "--check", str(patch_path)], check=True)
+            subprocess.run(["git", "-C", str(source), "apply", str(patch_path)], check=True)
+            logger.info("S2: applied patch %s", patch_path.name)
         binary.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["go", "build", "-o", str(binary), "./cmd/s2-server"], cwd=source, check=True)
         return binary

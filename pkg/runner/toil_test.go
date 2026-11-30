@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/calypr/turbine/pkg/config"
@@ -179,17 +180,23 @@ func TestToilRunTaskDeclaresS3OutputDir(t *testing.T) {
 		t.Errorf("output type = %v, want DIRECTORY", out["type"])
 	}
 
-	// The job store stays a local file job store even when an S3 output
-	// destination is configured (the S3 job store needs AWS SDB, which S2 does
-	// not implement). No AWS_* env is set.
+	// With S3 configured, the job store is an `aws:` store (Toil 9's S3-only
+	// AWSJobStore) so the manager and every nested worker resume the same store
+	// in object storage (no shared filesystem). The bucket Toil derives is
+	// "<name>--toil"; the run id becomes the name. AWS_* env points the store at
+	// the object store endpoint.
 	env := toilEnv(t, last)
-	if env["TOIL_JOB_STORE"] != ToilJobStorePath {
-		t.Errorf("env TOIL_JOB_STORE = %v, want local %q", env["TOIL_JOB_STORE"], ToilJobStorePath)
+	if env["TOIL_JOB_STORE"] != "aws:us-east-1:run-42" {
+		t.Errorf("env TOIL_JOB_STORE = %v, want aws:us-east-1:run-42", env["TOIL_JOB_STORE"])
 	}
-	for _, k := range []string{"AWS_ENDPOINT_URL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} {
-		if _, ok := env[k]; ok {
-			t.Errorf("env should not contain %s", k)
-		}
+	if env["AWS_ACCESS_KEY_ID"] != "s2user" || env["AWS_SECRET_ACCESS_KEY"] != "s2pass" {
+		t.Errorf("AWS credentials env = %v/%v, want s2user/s2pass", env["AWS_ACCESS_KEY_ID"], env["AWS_SECRET_ACCESS_KEY"])
+	}
+	if env["AWS_ENDPOINT_URL"] != "http://127.0.0.1:9000" {
+		t.Errorf("env AWS_ENDPOINT_URL = %v, want http://127.0.0.1:9000", env["AWS_ENDPOINT_URL"])
+	}
+	if env["AWS_DEFAULT_REGION"] != "us-east-1" {
+		t.Errorf("env AWS_DEFAULT_REGION = %v, want us-east-1", env["AWS_DEFAULT_REGION"])
 	}
 }
 
@@ -301,6 +308,27 @@ func TestToilLogsManagerOnlyEmptyTasks(t *testing.T) {
 	// because it depends on the live engine not tagging, which this fake can't
 	// simulate).
 	_ = tasks
+}
+
+func TestToilJobStoreName(t *testing.T) {
+	cases := map[string]string{
+		"run-42":  "run-42",       // already a valid name
+		"Run_42":  "run-42",       // upper + underscore sanitized
+		"run/42":  "run-42",       // slash sanitized
+		"":        "turbine-toil", // empty -> fallback
+		"ab":      "turbine-toil", // too short -> fallback
+		"-run-1-": "run-1",        // trimmed hyphens
+	}
+	for in, want := range cases {
+		if got := toilJobStoreName(in); got != want {
+			t.Errorf("toilJobStoreName(%q) = %q, want %q", in, got, want)
+		}
+	}
+	// long id is truncated to <=56 and stays hyphen-free at the edges
+	long := strings.Repeat("a", 80)
+	if got := toilJobStoreName(long); len(got) > 56 || strings.HasPrefix(got, "-") || strings.HasSuffix(got, "-") {
+		t.Errorf("toilJobStoreName(long) = %q (len %d), want <=56 and no edge hyphens", got, len(got))
+	}
 }
 
 func TestToilOutputDirHelper(t *testing.T) {
