@@ -1,13 +1,17 @@
 package dbi
 
 import (
-	"context"
 	"os"
 	"testing"
 
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
+	"github.com/google/go-cmp/cmp"
 )
+
+// strPtr returns a pointer to a copy of v, for building the WES structs whose
+// optional fields are pointers.
+func strPtr(v string) *string { return &v }
 
 // postgresTestDB returns a connected Postgres Database for integration tests.
 // It skips the test when TURBINE_TEST_PG_DSN is not set, so `go test ./...`
@@ -29,29 +33,33 @@ func postgresTestDB(t *testing.T) Database {
 	return db
 }
 
-// truncate runs is a helper to keep integration tests isolated from each other.
-func truncateRuns(t *testing.T, db Database) {
+// execPostgres runs a statement against the test database. It exists so the tests
+// can reset state in ways the Database interface deliberately does not expose.
+func execPostgres(t *testing.T, db Database, query string) {
 	t.Helper()
 	pg, ok := db.(*postgres)
 	if !ok {
 		t.Fatal("expected *postgres")
 	}
-	if _, err := pg.conn.Exec(context.Background(), `DELETE FROM runs`); err != nil {
-		t.Fatalf("DELETE runs: %v", err)
+	if _, err := pg.sqlDB.Exec(query); err != nil {
+		t.Fatalf("%s: %v", query, err)
 	}
+}
+
+// truncateRuns is a helper to keep integration tests isolated from each other.
+// CASCADE also clears the run_logs and task_logs rows that reference the runs.
+func truncateRuns(t *testing.T, db Database) {
+	t.Helper()
+	execPostgres(t, db, `TRUNCATE runs CASCADE`)
 }
 
 // TestPostgresIDSequence verifies the first allocated id is "run-1" (matching
 // the in-memory store) and that ids increase monotonically. It resets the
-// counter first so the assertion is independent of other tests.
+// sequence first so the assertion is independent of other tests.
 func TestPostgresIDSequence(t *testing.T) {
 	db := postgresTestDB(t)
 	truncateRuns(t, db)
-	pg := db.(*postgres)
-	if _, err := pg.conn.Exec(context.Background(),
-		`UPDATE id_counter SET next_value = 0 WHERE id = 0`); err != nil {
-		t.Fatalf("reset id_counter: %v", err)
-	}
+	execPostgres(t, db, `ALTER SEQUENCE run_id_seq RESTART WITH 1`)
 
 	req := wes.RunRequest{WorkflowType: "CWL", WorkflowUrl: "w.cwl"}
 	first, err := db.AddRun(req, "nextflow")
@@ -157,6 +165,163 @@ func TestPostgresSetLogRoundTrip(t *testing.T) {
 	}
 	if len(got.TaskLogs) != 1 || got.TaskLogs[0].Id != "nested-1" {
 		t.Errorf("TaskLogs = %+v, want 1 task with id nested-1", got.TaskLogs)
+	}
+}
+
+// TestPostgresRequestRoundTrip checks that every wes.RunRequest field survives a
+// write/read cycle, including the optional ones the schema stores as separate
+// columns and the maps it stores as JSONB. A field left nil must come back nil,
+// not as an empty map or a zero value.
+func TestPostgresRequestRoundTrip(t *testing.T) {
+	db := postgresTestDB(t)
+	truncateRuns(t, db)
+
+	params := map[string]interface{}{"input": "s3://b/in.bam", "threads": float64(4)}
+	tags := map[string]string{"project": "test", "owner": "qa"}
+	engineParams := map[string]string{"nextflow.config": "process.cpus = 4"}
+	req := wes.RunRequest{
+		WorkflowUrl:              "s3://b/wf/main.nf",
+		WorkflowType:             "WDL",
+		WorkflowTypeVersion:      "1.1",
+		WorkflowEngine:           strPtr("nextflow"),
+		WorkflowEngineVersion:    strPtr("24.10.1"),
+		WorkflowParams:           &params,
+		Tags:                     &tags,
+		WorkflowEngineParameters: &engineParams,
+	}
+
+	id, err := db.AddRun(req, "nextflow")
+	if err != nil {
+		t.Fatalf("AddRun: %v", err)
+	}
+	got, err := db.GetRun(id)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if diff := cmp.Diff(req, got.Request); diff != "" {
+		t.Errorf("Request round-trip mismatch (-want +got):\n%s", diff)
+	}
+
+	// A request with only the required fields must round-trip with the optional
+	// ones nil, not as empty strings or empty maps.
+	minimal := wes.RunRequest{WorkflowUrl: "w.cwl", WorkflowType: "CWL"}
+	minID, err := db.AddRun(minimal, "echo")
+	if err != nil {
+		t.Fatalf("AddRun(minimal): %v", err)
+	}
+	gotMin, err := db.GetRun(minID)
+	if err != nil {
+		t.Fatalf("GetRun(minimal): %v", err)
+	}
+	if diff := cmp.Diff(minimal, gotMin.Request); diff != "" {
+		t.Errorf("minimal Request round-trip mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// TestPostgresLogRoundTrip checks the wes.Log fields the schema stores in columns
+// and as JSONB, and that a second SetLog fully replaces the first: fields set by
+// the earlier call and left nil by the later one must read back as nil.
+func TestPostgresLogRoundTrip(t *testing.T) {
+	db := postgresTestDB(t)
+	truncateRuns(t, db)
+
+	id, err := db.AddRun(wes.RunRequest{WorkflowType: "CWL", WorkflowUrl: "a.cwl"}, "nextflow")
+	if err != nil {
+		t.Fatalf("AddRun: %v", err)
+	}
+
+	start := "2026-01-01T00:00:00Z"
+	end := "2026-01-01T00:05:00Z"
+	exit := int32(7)
+	full := wes.Log{
+		Name:       strPtr("nextflow-manager"),
+		Cmd:        &[]string{"nextflow", "run", "main.nf"},
+		StartTime:  &start,
+		EndTime:    &end,
+		Stdout:     strPtr("s3://funnel/stdout.log"),
+		Stderr:     strPtr("s3://funnel/stderr.log"),
+		ExitCode:   &exit,
+		SystemLogs: &[]string{"wrote 3 files"},
+	}
+	if err := db.SetLog(id, full, nil); err != nil {
+		t.Fatalf("SetLog: %v", err)
+	}
+	got, err := db.GetRun(id)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if diff := cmp.Diff(full, got.RunLog); diff != "" {
+		t.Errorf("Log round-trip mismatch (-want +got):\n%s", diff)
+	}
+
+	// Overwrite with a sparser log: nothing from the first call may survive.
+	sparse := wes.Log{Stdout: strPtr("s3://funnel/second.log")}
+	if err := db.SetLog(id, sparse, nil); err != nil {
+		t.Fatalf("SetLog(overwrite): %v", err)
+	}
+	got, err = db.GetRun(id)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if diff := cmp.Diff(sparse, got.RunLog); diff != "" {
+		t.Errorf("Log overwrite mismatch (-want +got):\n%s", diff)
+	}
+
+	// An empty (but non-nil) Log must come back as an empty Log, and a run that
+	// never had SetLog called must have no log at all.
+	if err := db.SetLog(id, wes.Log{}, nil); err != nil {
+		t.Fatalf("SetLog(empty): %v", err)
+	}
+	got, err = db.GetRun(id)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if diff := cmp.Diff(wes.Log{}, got.RunLog); diff != "" {
+		t.Errorf("empty Log mismatch (-want +got):\n%s", diff)
+	}
+	if got.TaskLogs != nil {
+		t.Errorf("TaskLogs = %+v, want nil", got.TaskLogs)
+	}
+}
+
+// TestPostgresTaskLogOrder verifies the task_logs rows come back in the order they
+// were written — the WES task_logs field is an ordered array, so the schema keeps
+// an explicit position column rather than relying on storage order.
+func TestPostgresTaskLogOrder(t *testing.T) {
+	db := postgresTestDB(t)
+	truncateRuns(t, db)
+
+	id, err := db.AddRun(wes.RunRequest{WorkflowType: "CWL", WorkflowUrl: "a.cwl"}, "nextflow")
+	if err != nil {
+		t.Fatalf("AddRun: %v", err)
+	}
+	tasks := []wes.TaskLog{
+		{Id: "task-a", Name: "ALPHA"},
+		{Id: "task-b", Name: "BETA"},
+		{Id: "task-c", Name: "GAMMA", TesUri: strPtr("http://funnel:8000/tes/v1/tasks/task-c")},
+	}
+	if err := db.SetLog(id, wes.Log{}, tasks); err != nil {
+		t.Fatalf("SetLog: %v", err)
+	}
+
+	got, err := db.GetRun(id)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if diff := cmp.Diff(tasks, got.TaskLogs); diff != "" {
+		t.Errorf("TaskLogs mismatch (-want +got):\n%s", diff)
+	}
+
+	// Rewriting with fewer tasks must drop the leftovers, not append to them.
+	if err := db.SetLog(id, wes.Log{}, tasks[:1]); err != nil {
+		t.Fatalf("SetLog(shrink): %v", err)
+	}
+	got, err = db.GetRun(id)
+	if err != nil {
+		t.Fatalf("GetRun: %v", err)
+	}
+	if len(got.TaskLogs) != 1 || got.TaskLogs[0].Id != "task-a" {
+		t.Fatalf("TaskLogs after shrink = %+v, want only task-a", got.TaskLogs)
 	}
 }
 

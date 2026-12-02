@@ -103,6 +103,13 @@ gen-client:
 	$(OAPI_CODEGEN) -config "$(CLIENT_OAPI_WES_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > apigen/client/wes/wes.gen.go; \
 	echo "Generated WES client bindings into ./apigen/client/wes/wes.gen.go";
 
+.PHONY: gen-ent
+gen-ent:
+	@echo "Regenerating the ent client for the dbi Postgres schema..."; \
+	cd dbi/ent && go generate ./...; \
+	echo "Generated the ent client into ./dbi/ent (schema: dbi/ent/schema)"; \
+	echo "Note: schema changes also need a goose migration in dbi/migrations - ent's auto-migration is not used.";
+
 .PHONY: fmt
 fmt:
 	gofmt -l -w .

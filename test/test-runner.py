@@ -38,8 +38,9 @@ Persistence backend:
   By default Turbine keeps run state in memory. Pass ``--database postgres`` to
   run the end-to-end tests against durable storage: the harness starts Postgres
   in Docker and writes a ``database.postgres.dsn`` block into the generated
-  Turbine config (which creates the schema on connect). Set ``--postgres-dsn``
-  to an existing connection string to use a server the harness does not own.
+  Turbine config (which runs the embedded goose migrations on connect). Set
+  ``--postgres-dsn`` to an existing connection string to use a server the harness
+  does not own.
 
 All configuration flags are GLOBAL (they appear before the subcommand) and are
 merged with this precedence: built-in defaults < YAML file (--config) < CLI flag.
@@ -1205,7 +1206,7 @@ class PostgresRunner:
         ]
         # No named volume: the harness only needs a scratch database, and an
         # anonymous volume is removed with the container (--rm / docker rm -v),
-        # so every run starts from the schema Turbine creates on connect.
+        # so every run starts from an empty database that Turbine migrates on connect.
         if detach:
             argv.extend(["--rm", "-d"])
         else:

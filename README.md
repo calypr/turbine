@@ -11,8 +11,8 @@
   <a href="https://github.com/calypr/turbine/releases">
     <img src="https://img.shields.io/badge/version-development-orange" alt="Project version: development">
   </a>
-  <a href="https://go.dev/doc/go1.25">
-    <img src="https://img.shields.io/badge/Go-1.25-00ADD8?logo=go&amp;logoColor=white" alt="Go 1.25">
+  <a href="https://go.dev/doc/go1.26">
+    <img src="https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&amp;logoColor=white" alt="Go 1.26">
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT">
@@ -48,7 +48,7 @@ and verifies the output.
 
 ### Prerequisites
 
-- Go 1.25 or newer
+- Go 1.26 or newer
 - Python 3
 - Make and Git
 - Docker with the daemon running

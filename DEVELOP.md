@@ -1,6 +1,6 @@
 # Turbine — Developer Guide
 
-This is the developer/agent-oriented guide for **Turbine**: a Go 1.25 implementation
+This is the developer/agent-oriented guide for **Turbine**: a Go 1.26 implementation
 of the [GA4GH Workflow Execution Service (WES) v1.1.0](https://ga4gh.github.io/workflow-execution-service-schemas/)
 API. It has three parts:
 
@@ -84,7 +84,8 @@ flowchart LR
 | `server/watcher.go` | `Watcher` — the single background goroutine that submits unsubmitted runs (`runner.RunTask`) and polls their `Status` with per-run exponential backoff; finalizes `CANCELING → CANCELED`. |
 | `server/runner_setup.go` | `SetupRunners(cfg)` — registers one `runner.Runner` per configured engine, selecting the runner by which sub-config is set (priority `nextflow` > `galaxy` > `cromwell` > `sprocket` > `snakemake`). |
 | `runner/` | The `Runner` interface; `nextflow.go` and `sprocket.go` are the **working** engine runners; `galaxy.go` / `cromwell.go` / `snakemake.go` are stubs; `status.go` maps TES→WES states. |
-| `dbi/` | `Database` interface (`interface.go`) + in-memory impl (`memory.go`) and Postgres impl (`postgres.go`) — the persistence seam. `StartDatabase` returns `nil` when no backend is configured so the caller falls back to memory. |
+| `dbi/` | `Database` interface (`interface.go`) + in-memory impl (`memory.go`) and Postgres impl (`postgres.go`) — the persistence seam. The Postgres impl is built on the **ent** ORM (`dbi/ent/`, generated from `dbi/ent/schema/`) over the pgx driver, with versioned **goose** migrations in `dbi/migrations/` applied on `Connect`. `StartDatabase` returns `nil` when no backend is configured so the caller falls back to memory. |
+| `dbi/ent/` | **Generated** ent client (schemas in `dbi/ent/schema/`). Committed and tracked — do not hand-edit; regenerate with `make gen-ent`. |
 | `internal/tesclient` | Minimal hand-rolled GA4GH **TES** client (`CreateTask` / `GetTask`) the engine runners use to talk to Funnel. Deliberately not generated. |
 | `config/base.go`, `default_config.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. TES and S3 have separate host and runner-container endpoint fields. |
 | `apigen/` | **Generated** OpenAPI bindings (`server/wes/wes.gen.go`, `client/wes/wes.gen.go`) + codegen configs. **Committed and tracked — do not hand-edit or gitignore.** |
@@ -162,8 +163,11 @@ Config is loaded from a YAML file (`--config` flag, else `$TURBINE_CONFIG`; empt
 no engines). Engine runners carry an `image`; proxy runners carry a `server` URL.
 The `database` block selects the persistence backend (`memory` or `postgres`);
 when unset, `cmd/server` falls back to `dbi.NewMemory()`. The Postgres backend
-(`dbi/postgres.go`) takes a `dsn` and creates its `runs` + `id_counter` tables
-itself on `Connect` (no separate migration). `default_config.yaml` shows the
+(`dbi/postgres.go`) takes a `dsn`; on `Connect` it applies the versioned goose
+migrations in `dbi/migrations/` (goose takes a session lock, so concurrent
+instances are safe) and opens the generated ent client over a pgx-backed pool.
+There is no separate migration step — pointing Turbine at an empty database just
+works. `default_config.yaml` shows the
 nesting: each engine nests its sub-config one level deeper under its own key,
 e.g. `engines.nextflow.nextflow.image`.
 
@@ -214,8 +218,9 @@ is the shared implementation:
 the result via `dbi.SetLog`. It is best-effort: a failure to read logs does not
 change the run's terminal state — the run is left log-less and the error is
 logged. `dbi.RunRecord` carries `RunLog` + `TaskLogs`; the in-memory impl
-deep-copies them (`cloneLog`/`cloneTaskLogs`), so a Postgres backend picks the
-fields up with no handler changes.
+deep-copies them (`cloneLog`/`cloneTaskLogs`) and the Postgres impl gets the same
+"detached from stored state" guarantee for free, because ent materializes fresh
+structs for every query — so a backend swap needs no handler changes.
 
 **Caveat — per-engine tag propagation.** Nested-task enumeration depends on the
 engine propagating Turbine's `turbine.run_id` tag onto the nested TES tasks it
@@ -262,7 +267,7 @@ source so a contributor can start immediately.
 | 4 | **Honor config in runners** — use `image`/`server`/`version`/TES/S3 config | **PARTIAL** | Nextflow and Sprocket consume their runner config plus TES/S3 settings. The three stubs ignore their `server`/`image`; `SetupRunners` has **no `Proxy` branch**, and `runner_setup.go` still sets versions with a `switch r.(type)` instead of `Runner.SetVersion`. |
 | 5 | **New runners** — Snakemake (engine); Cromwell, Galaxy (proxy) | **PARTIAL** | `runner_images/sprocket/` is complete and has a config-driven end-to-end S2/Funnel test. `runner_images/{snakemake,cromwell,galaxy}/` are still README-only stubs. |
 | 6 | **Database interface** — abstract storage for requests + job history | **DONE** | `dbi/interface.go` defines `Database`; `dbi/memory.go` is the working in-memory impl; `StartDatabase` + the `cmd/server` fallback wire it in. |
-| 7 | **Postgres backend** — implement that interface | **DONE** | `dbi/postgres.go` implements `Database` over pgx v5 (JSONB documents for the WES request/log, plain columns for state); `Connect` creates the `runs`/`id_counter` tables; `StartDatabase` selects it when `database.postgres` is configured. `dbi/postgres_test.go` covers the contract against a real server via `TURBINE_TEST_PG_DSN` (skipped otherwise). The harness runs a Docker Postgres (`test-runner.py postgres …`) and can drive the whole end-to-end suite against it with `--database postgres`; CI runs the integration tests in the `test` job. |
+| 7 | **Postgres backend** — implement that interface | **DONE** | `dbi/postgres.go` implements `Database` on the **ent** ORM (generated client in `dbi/ent/`, schemas in `dbi/ent/schema/`) over pgx v5, with a fully normalized schema: `runs` (one column per scalar, JSONB only for the arbitrary maps the WES spec defines), a 1:1 `run_logs` row, and one `task_logs` row per WES task (ordered by `position`). Run ids come from the `run_id_seq` Postgres sequence. DDL lives in versioned **goose** migrations (`dbi/migrations/`, embedded and applied on `Connect`); `make gen-ent` regenerates the client after schema changes (a new migration is also needed — ent's auto-migration is not used). `StartDatabase` selects the backend when `database.postgres` is configured. `dbi/postgres_test.go` covers the contract against a real server via `TURBINE_TEST_PG_DSN` (skipped otherwise). The harness runs a Docker Postgres (`test-runner.py postgres …`) and can drive the whole end-to-end suite against it with `--database postgres`; CI runs the integration tests in the `test` job. |
 | 8 | **Hygiene / loose ends** | **PARTIAL** | `Makefile` references non-existent `tests/endpoints` (`test-unit` exclusion) and `scripts/run_coverage.sh` (`coverage*` targets); `internal/version` LDFLAGS target isn't in-tree (harmless no-op). |
 
 ### Priority order
@@ -324,7 +329,7 @@ tests or a locally invoked container.
 
 ### Prerequisites
 
-- **Go 1.25+** (module declares `go 1.25.0`), **Make**, **Git**.
+- **Go 1.26+** (module declares `go 1.26.0`), **Make**, **Git**.
 - **Docker** — required for `make gen` (codegen) and for **all runner tests**
    (Funnel's local driver + the runner containers). Not needed to *build/run* Turbine
    itself, since the generated bindings are committed.
@@ -365,6 +370,11 @@ TURBINE_TEST_PG_DSN=$(python3 test/test-runner.py postgres dsn) \
 python3 test/test-runner.py postgres stop
 ```
 
+The suite runs against whatever schema is already there, so point it at a **scratch
+database** — `Connect` applies the goose migrations in `dbi/migrations/` and the
+tests `TRUNCATE` the tables between cases. If you reuse a database created by the
+older hand-written backend (which had `runs` + `id_counter` tables and no
+`goose_db_version`), drop the old tables first or use a fresh database.
 `postgres` also accepts `ensure|run|status|version|clean`, and the container/port
 is configurable (`--postgres-image`, `--postgres-port`, `--postgres-container`) so
 several harnesses can run side by side. CI runs this in the `test` job
@@ -564,11 +574,19 @@ make init-schemas     # git submodule update --init the GA4GH schemas
 make gen              # Docker: bundle spec with Redocly + yq patch, then gen-server + gen-client
 make gen-server       # regenerate apigen/server/wes/wes.gen.go (Fiber v3 strict) only
 make gen-client       # regenerate apigen/client/wes/wes.gen.go only
+make gen-ent          # regenerate the dbi/ent client from dbi/ent/schema/*.go
 ```
 
 `make gen` requires Docker (Redocly + `mikefarah/yq` images) and the spec file; run
 `make gen AUTO_INIT_SUBMODULE=1` to auto-fetch the submodule. `oapi-codegen` is pinned
 at `v2.8.0`.
+
+`make gen-ent` needs no Docker (plain `go generate`). It regenerates the ent client
+used by the Postgres backend, and its output (`dbi/ent/`, everything except
+`dbi/ent/schema/`) is **committed and tracked — do not hand-edit**. Editing a schema
+is only half the change: ent's auto-migration is deliberately not used, so every
+schema change also needs a matching goose migration added to `dbi/migrations/`
+(`NNNN_description.sql`, applied in order by `Connect`).
 
 ---
 
@@ -577,7 +595,7 @@ at `v2.8.0`.
 | Group | Targets |
 |-------|---------|
 | Build / install | `build` (default → `./turbine`), `install` |
-| Codegen | `init-schemas`, `gen`, `gen-server`, `gen-client` |
+| Codegen | `init-schemas`, `gen`, `gen-server`, `gen-client`, `gen-ent` |
 | Run | `serve` |
 | Tests / coverage / docs | `test`, `test-unit`, `coverage`, `coverage-meaningful`, `coverage-full`, `docs`, `docs-serve` |
 | Plugins | `build-plugins`, `build-local-auth-plugin`, `build-gen3-auth-plugin` |
