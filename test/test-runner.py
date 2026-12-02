@@ -26,6 +26,20 @@ Subcommand CLI (the subcommand is required):
           ``turbine ensure|launch|run|stop|status|version|clean``. ``launch``
           / ``run`` generate a WES config in the turbine workdir and start
           ``<turbine> serve --config <config>``; ``stop`` reads the PID file.
+  postgres Manage the Postgres server used by the ``--database postgres``
+          persistence backend. It runs in Docker (not as a local binary), so
+          ``ensure`` pulls the image, ``launch`` starts a detached container
+          named ``--postgres-container`` and waits for ``pg_isready``, ``stop``
+          removes the container, and ``dsn`` prints the connection string (for
+          ``TURBINE_TEST_PG_DSN``).
+
+Persistence backend:
+
+  By default Turbine keeps run state in memory. Pass ``--database postgres`` to
+  run the end-to-end tests against durable storage: the harness starts Postgres
+  in Docker and writes a ``database.postgres.dsn`` block into the generated
+  Turbine config (which creates the schema on connect). Set ``--postgres-dsn``
+  to an existing connection string to use a server the harness does not own.
 
 All configuration flags are GLOBAL (they appear before the subcommand) and are
 merged with this precedence: built-in defaults < YAML file (--config) < CLI flag.
@@ -158,11 +172,23 @@ DEFAULTS: Dict[str, Any] = {
     "host_s3_endpoint": "auto",
     "runner_s3_endpoint": "auto",
     "funnel_http_port": 8000,
-    "postgres_port": 5432,
-    "postgres_user": "postgres",
-    "postgres_pass": "turbine",
-    "postgres_db": "turbine",
-    "postgres_image": "postgres:16-alpine",
+    # Persistence backend for the Turbine server started by the harness.
+    # "memory" leaves Turbine on the in-memory store (the default, so existing
+    # runs are unaffected); "postgres" makes the harness run a Postgres server
+    # in Docker and point Turbine's `database.postgres.dsn` at it.
+    "database": os.environ.get("TURBINE_DATABASE", "memory"),
+    "postgres_port": int(os.environ.get("POSTGRES_PORT", "5432")),
+    "postgres_user": os.environ.get("POSTGRES_USER", "postgres"),
+    "postgres_pass": os.environ.get("POSTGRES_PASSWORD", "turbine"),
+    "postgres_db": os.environ.get("POSTGRES_DB", "turbine"),
+    "postgres_image": os.environ.get("POSTGRES_IMAGE", "postgres:16-alpine"),
+    # Name of the Docker container the harness creates; also the readiness/stop
+    # handle. Override it to run several harnesses side by side.
+    "postgres_container": os.environ.get("POSTGRES_CONTAINER", "turbine-test-postgres"),
+    # "auto" builds the DSN from the host/port/user/pass/db above; set it to a
+    # full connection string to point Turbine at an already-running server.
+    "postgres_dsn": os.environ.get("TURBINE_TEST_PG_DSN", "") or "auto",
+    "postgres_workdir": os.environ.get("POSTGRES_WORKDIR", str(REPO_ROOT / ".postgres")),
     "funnel_rpc_port": 9090,
     # verbose: enable DEBUG-level harness logging (the turbine server itself
     # already logs at slog.LevelDebug to its log file). log_tail: number of log
@@ -546,6 +572,23 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--funnel-workdir", dest="funnel_workdir")
     parser.add_argument("--runner-funnel-endpoint", dest="runner_funnel_endpoint")
     parser.add_argument("--host-funnel-endpoint", dest="host_funnel_endpoint")
+    parser.add_argument("--database", choices=("memory", "postgres"),
+                        help="Persistence backend for the Turbine server started by the harness. "
+                             "'postgres' runs Postgres in Docker and writes a database.postgres block "
+                             "into the generated Turbine config (default: memory).")
+    parser.add_argument("--postgres-port", type=int, dest="postgres_port")
+    parser.add_argument("--postgres-user", dest="postgres_user")
+    parser.add_argument("--postgres-pass", dest="postgres_pass")
+    parser.add_argument("--postgres-db", dest="postgres_db")
+    parser.add_argument("--postgres-image", dest="postgres_image")
+    parser.add_argument("--postgres-container", dest="postgres_container",
+                        help="Name of the Docker container the harness creates for Postgres.")
+    parser.add_argument("--postgres-dsn", dest="postgres_dsn",
+                        help="Postgres connection string for Turbine. 'auto' (default) builds one from "
+                             "the --postgres-* flags and starts a Docker container; any other value is "
+                             "used verbatim and no container is started.")
+    parser.add_argument("--postgres-workdir", dest="postgres_workdir",
+                        help="Working directory for the Postgres service (log/PID files).")
     parser.add_argument("--verbose", action="store_true", default=None, dest="verbose",
                         help="Enable DEBUG-level harness logging (more detail on polling, status transitions, and request failures).")
     parser.add_argument("--log-tail", type=int, default=None, dest="log_tail",
@@ -567,6 +610,9 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_turbine = sub.add_parser("turbine", help="Manage the local Turbine WES server.")
     p_turbine.add_argument("action", choices=("ensure", "launch", "run", "stop", "status", "version", "clean"))
+
+    p_postgres = sub.add_parser("postgres", help="Manage the Dockerized Postgres used by the --database postgres backend.")
+    p_postgres.add_argument("action", choices=("ensure", "launch", "run", "stop", "status", "version", "clean", "dsn"))
 
     p_submit = sub.add_parser("submit", help="Run one test config (submit, poll, verify) against already-running services.")
     p_submit.add_argument("test_name",
@@ -1099,16 +1145,233 @@ class TurbineRunner(ProcessRunner):
         return "turbine does not expose a version"
 
 
-# Registry of the three managed services, keyed by their subcommand name.
-RUNNERS: Dict[str, ProcessRunner] = {
+class PostgresRunner:
+    """Postgres server run in Docker, backing Turbine's ``database.postgres`` store.
+
+    Unlike S2/Funnel/Turbine this service is not a local binary, so it does not
+    subclass :class:`ProcessRunner`; it exposes the same ``handle_action``
+    action set (``ensure|launch|run|stop|status|version|clean``, plus ``dsn``)
+    on top of ``docker run``/``docker stop``. The container is named
+    ``args.postgres_container`` so ``launch`` is idempotent and ``stop`` can
+    find it again without a PID file.
+    """
+
+    name = "Postgres"
+    service = "Postgres"
+    ready_timeout = 60
+
+    # -- Helpers ----------------------------------------------------------
+
+    def _docker(self, argv: List[str], capture: bool = True) -> subprocess.CompletedProcess:
+        return subprocess.run(["docker", *argv], capture_output=capture, text=True)
+
+    def _require_docker(self) -> None:
+        if shutil.which("docker") is None:
+            raise RuntimeError("docker is required to run the Postgres test backend")
+
+    def container_name(self, args: argparse.Namespace) -> str:
+        return str(args.postgres_container)
+
+    def port(self, args: argparse.Namespace) -> int:
+        return int(args.postgres_port)
+
+    def paths(self, args: argparse.Namespace) -> Dict[str, Path]:
+        workdir = Path(args.postgres_workdir).resolve()
+        return {
+            "workdir": workdir,
+            "log": workdir / "postgres.log",
+            "pid": workdir / "postgres.pid",
+        }
+
+    def container_running(self, args: argparse.Namespace) -> bool:
+        result = self._docker(
+            ["ps", "-q", "--filter", f"name=^{self.container_name(args)}$",
+             "--filter", "status=running"],
+        )
+        return result.returncode == 0 and bool(result.stdout.strip())
+
+    def container_exists(self, args: argparse.Namespace) -> bool:
+        result = self._docker(["ps", "-aq", "--filter", f"name=^{self.container_name(args)}$"])
+        return result.returncode == 0 and bool(result.stdout.strip())
+
+    def run_argv(self, args: argparse.Namespace, detach: bool) -> List[str]:
+        argv = [
+            "run",
+            "--name", self.container_name(args),
+            "-p", f"127.0.0.1:{self.port(args)}:5432",
+            "-e", f"POSTGRES_USER={args.postgres_user}",
+            "-e", f"POSTGRES_PASSWORD={args.postgres_pass}",
+            "-e", f"POSTGRES_DB={args.postgres_db}",
+        ]
+        # No named volume: the harness only needs a scratch database, and an
+        # anonymous volume is removed with the container (--rm / docker rm -v),
+        # so every run starts from the schema Turbine creates on connect.
+        if detach:
+            argv.extend(["--rm", "-d"])
+        else:
+            argv.append("--rm")
+        argv.append(str(args.postgres_image))
+        return argv
+
+    def wait_ready(self, args: argparse.Namespace, timeout_sec: Optional[int] = None) -> bool:
+        """Wait for the port and then for Postgres to accept queries.
+
+        The port opens while the image is still running ``initdb``/the temporary
+        server, so a bare TCP check can race; ``pg_isready`` inside the container
+        is the authoritative signal.
+        """
+        deadline = time.time() + (timeout_sec or self.ready_timeout)
+        while time.time() < deadline:
+            if port_open(self.port(args)):
+                result = self._docker(
+                    ["exec", self.container_name(args), "pg_isready", "-q",
+                     "-U", str(args.postgres_user), "-d", str(args.postgres_db)]
+                )
+                if result.returncode == 0:
+                    return True
+            time.sleep(0.5)
+        return False
+
+    def log_tail(self, args: argparse.Namespace, n: int) -> str:
+        result = self._docker(["logs", "--tail", str(max(int(n), 1)), self.container_name(args)])
+        return ((result.stdout or "") + (result.stderr or "")).strip()
+
+    # -- Actions ----------------------------------------------------------
+
+    def ensure(self, args: argparse.Namespace) -> int:
+        """Make the Postgres image available locally (pull it if missing)."""
+        self._require_docker()
+        image = str(args.postgres_image)
+        if self._docker(["image", "inspect", image]).returncode == 0:
+            print(image)
+            return 0
+        info(f"pulling {image}")
+        result = self._docker(["pull", image], capture=False)
+        if result.returncode != 0:
+            raise RuntimeError(f"docker pull {image} failed (exit {result.returncode})")
+        print(image)
+        return 0
+
+    def launch(self, args: argparse.Namespace) -> int:
+        """Start the Postgres container detached and return once it accepts queries."""
+        self._require_docker()
+        if self.container_running(args):
+            if self.wait_ready(args, timeout_sec=5):
+                print(f"{self.name} already running (container {self.container_name(args)} on :{self.port(args)})")
+                return 0
+            raise RuntimeError(
+                f"container {self.container_name(args)} is running but Postgres is not accepting queries "
+                f"on :{self.port(args)}; inspect with: docker logs {self.container_name(args)}"
+            )
+        if port_open(self.port(args)):
+            raise RuntimeError(
+                f"port :{self.port(args)} is already serving something that is not container "
+                f"{self.container_name(args)}. Either stop it, choose another port "
+                f"(--postgres-port 5433), or point at the existing server with --postgres-dsn."
+            )
+        self.ensure(args)
+        paths = self.paths(args)
+        paths["workdir"].mkdir(parents=True, exist_ok=True)
+        if self.container_exists(args):
+            self._docker(["rm", "-f", "-v", self.container_name(args)])
+        result = self._docker(self.run_argv(args, detach=True))
+        if result.returncode != 0:
+            raise RuntimeError(f"docker run failed: {(result.stderr or result.stdout).strip()}")
+        container_id = result.stdout.strip()
+        if self.wait_ready(args):
+            print(f"{self.name} started (container {self.container_name(args)}, {container_id[:12]}) on 127.0.0.1:{self.port(args)}")
+            return 0
+        tail = self.log_tail(args, 40)
+        raise RuntimeError(
+            f"{self.name} did not become ready on :{self.port(args)} "
+            f"(inspect: docker logs {self.container_name(args)})\n{tail}"
+        )
+
+    def run(self, args: argparse.Namespace) -> int:
+        """Run the container in the foreground (Ctrl-C / SIGTERM stops it)."""
+        self._require_docker()
+        self.ensure(args)
+        if self.container_exists(args):
+            self._docker(["rm", "-f", "-v", self.container_name(args)])
+        process = subprocess.Popen(self.run_argv(args, detach=False))
+        if not self.wait_ready(args):
+            process.terminate()
+            raise RuntimeError(f"{self.name} did not become ready on :{self.port(args)}")
+        print(f"{self.name} running on 127.0.0.1:{self.port(args)} (container {self.container_name(args)})")
+        return process.wait()
+
+    def stop(self, args: argparse.Namespace) -> int:
+        if not self.container_exists(args):
+            print(f"{self.name} is not running (no container {self.container_name(args)})")
+            return 0
+        self._docker(["rm", "-f", "-v", self.container_name(args)])
+        print(f"{self.name} stopped (container {self.container_name(args)} removed)")
+        return 0
+
+    def status(self, args: argparse.Namespace) -> int:
+        if self.container_running(args) and port_open(self.port(args)):
+            print(f"{self.service} is up on 127.0.0.1:{self.port(args)} (container {self.container_name(args)})")
+            return 0
+        if port_open(self.port(args)):
+            print(f"{self.service} is listening on 127.0.0.1:{self.port(args)} but not in container "
+                  f"{self.container_name(args)}")
+            return 1
+        print(f"{self.service} is not running on 127.0.0.1:{self.port(args)}")
+        return 1
+
+    def dsn(self, args: argparse.Namespace) -> int:
+        """Print the connection string (handy for ``TURBINE_TEST_PG_DSN``)."""
+        print(postgres_dsn(args))
+        return 0
+
+    def version(self, args: argparse.Namespace) -> int:
+        self._require_docker()
+        result = self._docker(["image", "inspect", "--format", "{{.Id}} {{.Config.Image}}", str(args.postgres_image)])
+        if result.returncode != 0:
+            print(f"{args.postgres_image} is not present locally (run: python3 test/test-runner.py postgres ensure)")
+            return 1
+        print(result.stdout.strip())
+        if self.container_running(args):
+            inner = self._docker(["exec", self.container_name(args), "postgres", "--version"])
+            if inner.returncode == 0:
+                print(inner.stdout.strip())
+        return 0
+
+    def clean(self, args: argparse.Namespace) -> int:
+        self.stop(args)
+        workdir = self.paths(args)["workdir"]
+        print(f"removing {self.name.lower()} working directory: {workdir}")
+        shutil.rmtree(workdir, ignore_errors=True)
+        return 0
+
+    def handle_action(self, args: argparse.Namespace) -> int:
+        action = args.action
+        handler = {
+            "ensure": self.ensure,
+            "launch": self.launch,
+            "run": self.run,
+            "stop": self.stop,
+            "status": self.status,
+            "version": self.version,
+            "clean": self.clean,
+            "dsn": self.dsn,
+        }.get(action)
+        if handler is None:
+            raise RuntimeError(f"Unknown action: {action}")
+        return handler(args)
+
+
+# Registry of the managed services, keyed by their subcommand name.
+RUNNERS: Dict[str, Any] = {
     "s2": S2Runner(),
     "funnel": FunnelRunner(),
     "turbine": TurbineRunner(),
+    "postgres": PostgresRunner(),
 }
 
 
 def cmd_service(args: argparse.Namespace) -> int:
-    """Dispatch the ``s2``/``funnel``/``turbine`` subcommand to its runner."""
+    """Dispatch the ``s2``/``funnel``/``turbine``/``postgres`` subcommand to its runner."""
     return RUNNERS[args.command].handle_action(args)
 
 
@@ -1202,6 +1465,50 @@ def write_funnel_config(path: Path, workdir: Path, http_port: int, s3_port: int,
     path.write_text("\n".join(content) + "\n", encoding="utf-8")
 
 
+def database_backend(args: argparse.Namespace) -> str:
+    """The persistence backend Turbine should use: "memory" (default) or "postgres"."""
+    return str(getattr(args, "database", "memory") or "memory").strip().lower()
+
+
+def postgres_managed_by_harness(args: argparse.Namespace) -> bool:
+    """True when the harness must start its own Postgres container.
+
+    An explicit ``--postgres-dsn`` (anything other than "auto") means an
+    already-running server is used and nothing is launched locally.
+    """
+    return database_backend(args) == "postgres" and str(args.postgres_dsn).strip() in ("", "auto")
+
+
+def postgres_dsn(args: argparse.Namespace) -> str:
+    """The Postgres connection string handed to Turbine's ``database.postgres.dsn``."""
+    dsn = str(args.postgres_dsn).strip()
+    if dsn and dsn != "auto":
+        return dsn
+    from urllib.parse import quote
+
+    user = quote(str(args.postgres_user), safe="")
+    password = quote(str(args.postgres_pass), safe="")
+    return (
+        f"postgres://{user}:{password}@127.0.0.1:{int(args.postgres_port)}/{args.postgres_db}"
+        "?sslmode=disable"
+    )
+
+
+def ensure_database_services(args: argparse.Namespace) -> None:
+    """Start the Postgres backend when the harness is responsible for it.
+
+    A no-op for the in-memory backend and for an externally supplied DSN.
+    """
+    if postgres_managed_by_harness(args):
+        RUNNERS["postgres"].launch(args)
+
+
+def stop_database_services(args: argparse.Namespace) -> None:
+    """Stop a harness-managed Postgres container (no-op otherwise)."""
+    if postgres_managed_by_harness(args):
+        RUNNERS["postgres"].stop(args)
+
+
 def write_turbine_config(path: Path, args: argparse.Namespace) -> None:
     # Keep the config intentionally simple and explicit to match the repo's YAML layout.
     # The TES endpoint is the address the runner container uses to reach Funnel;
@@ -1234,6 +1541,13 @@ def write_turbine_config(path: Path, args: argparse.Namespace) -> None:
     }
     if args.output_prefix:
         config["s3"]["output_prefix"] = args.output_prefix
+    # Only emit a `database` block when a backend is actually selected: an empty
+    # `database: {}` would be indistinguishable from "unset" to StartDatabase,
+    # but being explicit keeps the generated config readable for the memory case.
+    if database_backend(args) == "postgres":
+        config["database"] = {"postgres": {"dsn": postgres_dsn(args)}}
+    else:
+        config["database"] = {"memory": {}}
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
 
@@ -1610,6 +1924,10 @@ def cmd_test(args: argparse.Namespace) -> int:
 
     services = build_services(args, workdir)
     try:
+        if database_backend(args) == "postgres":
+            info(f"starting Postgres backend ({'harness container' if postgres_managed_by_harness(args) else args.postgres_dsn})")
+            ensure_database_services(args)
+            info(f"Postgres ready (dsn={postgres_dsn(args)})")
         for service in services:
             debug(f"starting {service.name}: {' '.join(service.argv)}")
             service.start()
@@ -1639,6 +1957,7 @@ def cmd_test(args: argparse.Namespace) -> int:
         if not args.keep:
             for service in reversed(services):
                 service.stop()
+            stop_database_services(args)
         else:
             info("services left running (--keep); logs under " + str(workdir))
 
@@ -1670,6 +1989,12 @@ def cmd_launch(args: argparse.Namespace) -> int:
         preflight(args)
     except Exception as exc:
         print(f"preflight failed: {exc}", file=sys.stderr)
+        return 2
+
+    try:
+        ensure_database_services(args)
+    except Exception as exc:
+        print(f"database backend failed: {exc}", file=sys.stderr)
         return 2
 
     services = build_services(args, workdir)
@@ -1743,6 +2068,8 @@ def cmd_stop(args: argparse.Namespace) -> int:
     workdir = Path(args.workdir).resolve()
     for name in ("turbine", "funnel", "s2"):  # reverse of launch order
         _stop_one(name, workdir)
+    if postgres_managed_by_harness(args):
+        RUNNERS["postgres"].stop(args)
     return 0
 
 
@@ -1753,6 +2080,7 @@ COMMANDS = {
     "s2": cmd_service,
     "funnel": cmd_service,
     "turbine": cmd_service,
+    "postgres": cmd_service,
     "submit": cmd_submit,
 }
 

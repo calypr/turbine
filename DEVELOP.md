@@ -262,7 +262,7 @@ source so a contributor can start immediately.
 | 4 | **Honor config in runners** — use `image`/`server`/`version`/TES/S3 config | **PARTIAL** | Nextflow and Sprocket consume their runner config plus TES/S3 settings. The three stubs ignore their `server`/`image`; `SetupRunners` has **no `Proxy` branch**, and `runner_setup.go` still sets versions with a `switch r.(type)` instead of `Runner.SetVersion`. |
 | 5 | **New runners** — Snakemake (engine); Cromwell, Galaxy (proxy) | **PARTIAL** | `runner_images/sprocket/` is complete and has a config-driven end-to-end S2/Funnel test. `runner_images/{snakemake,cromwell,galaxy}/` are still README-only stubs. |
 | 6 | **Database interface** — abstract storage for requests + job history | **DONE** | `dbi/interface.go` defines `Database`; `dbi/memory.go` is the working in-memory impl; `StartDatabase` + the `cmd/server` fallback wire it in. |
-| 7 | **Postgres backend** — implement that interface | **DONE** | `dbi/postgres.go` implements `Database` over pgx v5 (JSONB documents for the WES request/log, plain columns for state); `Connect` creates the `runs`/`id_counter` tables; `StartDatabase` selects it when `database.postgres` is configured. `dbi/postgres_test.go` covers the contract against a real server via `TURBINE_TEST_PG_DSN` (skipped otherwise). |
+| 7 | **Postgres backend** — implement that interface | **DONE** | `dbi/postgres.go` implements `Database` over pgx v5 (JSONB documents for the WES request/log, plain columns for state); `Connect` creates the `runs`/`id_counter` tables; `StartDatabase` selects it when `database.postgres` is configured. `dbi/postgres_test.go` covers the contract against a real server via `TURBINE_TEST_PG_DSN` (skipped otherwise). The harness runs a Docker Postgres (`test-runner.py postgres …`) and can drive the whole end-to-end suite against it with `--database postgres`; CI runs the integration tests in the `test` job. |
 | 8 | **Hygiene / loose ends** | **PARTIAL** | `Makefile` references non-existent `tests/endpoints` (`test-unit` exclusion) and `scripts/run_coverage.sh` (`coverage*` targets); `internal/version` LDFLAGS target isn't in-tree (harmless no-op). |
 
 ### Priority order
@@ -351,6 +351,40 @@ make test-unit   # same, but excludes /cmd/server and /tests/endpoints
 
 Both run with `CGO_ENABLED=1`. Coverage: `make coverage` / `make coverage-meaningful`
 / `make coverage-full` (delegating to `./scripts/run_coverage.sh`).
+
+### Postgres tests
+
+`dbi/postgres_test.go` is a **real-server** integration suite: it skips unless
+`TURBINE_TEST_PG_DSN` is set, so `make test` stays green without a database. The
+harness can stand one up in Docker (no `psql`/local install needed):
+
+```bash
+python3 test/test-runner.py postgres launch                       # docker run postgres:16-alpine
+TURBINE_TEST_PG_DSN=$(python3 test/test-runner.py postgres dsn) \
+  CGO_ENABLED=1 go test -v -count=1 -run 'TestPostgres|TestStartDatabase' ./dbi/...
+python3 test/test-runner.py postgres stop
+```
+
+`postgres` also accepts `ensure|run|status|version|clean`, and the container/port
+is configurable (`--postgres-image`, `--postgres-port`, `--postgres-container`) so
+several harnesses can run side by side. CI runs this in the `test` job
+(`.github/workflows/ci.yml`).
+
+To run the **whole end-to-end harness** against Postgres instead of the in-memory
+store, pass `--database postgres`; the harness starts the container, writes a
+`database.postgres.dsn` block into the generated Turbine config, and tears the
+container down with the other services:
+
+```bash
+python3 test/test-runner.py --database postgres test nextflow-checksum
+```
+
+Point at a server you already run instead by giving an explicit DSN — then nothing
+is launched locally:
+
+```bash
+python3 test/test-runner.py --database postgres --postgres-dsn 'postgres://u:p@db:5432/turbine?sslmode=disable' test
+```
 
 ### The funnel/s2 concept (brief)
 

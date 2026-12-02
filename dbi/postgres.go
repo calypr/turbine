@@ -90,9 +90,9 @@ var schemaDDL = []string{
 	)`,
 	`CREATE TABLE IF NOT EXISTS id_counter (
 	    id         INT PRIMARY KEY,
-	    next_value BIGINT NOT NULL DEFAULT 1
+	    next_value BIGINT NOT NULL DEFAULT 0
 	)`,
-	`INSERT INTO id_counter (id) VALUES (0) ON CONFLICT (id) DO NOTHING`,
+	`INSERT INTO id_counter (id, next_value) VALUES (0, 0) ON CONFLICT (id) DO NOTHING`,
 }
 
 // Close releases the connection. Safe to call multiple times.

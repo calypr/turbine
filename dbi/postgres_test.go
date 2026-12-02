@@ -41,6 +41,35 @@ func truncateRuns(t *testing.T, db Database) {
 	}
 }
 
+// TestPostgresIDSequence verifies the first allocated id is "run-1" (matching
+// the in-memory store) and that ids increase monotonically. It resets the
+// counter first so the assertion is independent of other tests.
+func TestPostgresIDSequence(t *testing.T) {
+	db := postgresTestDB(t)
+	truncateRuns(t, db)
+	pg := db.(*postgres)
+	if _, err := pg.conn.Exec(context.Background(),
+		`UPDATE id_counter SET next_value = 0 WHERE id = 0`); err != nil {
+		t.Fatalf("reset id_counter: %v", err)
+	}
+
+	req := wes.RunRequest{WorkflowType: "CWL", WorkflowUrl: "w.cwl"}
+	first, err := db.AddRun(req, "nextflow")
+	if err != nil {
+		t.Fatalf("AddRun: %v", err)
+	}
+	if first != "run-1" {
+		t.Fatalf("first id = %q, want run-1", first)
+	}
+	second, err := db.AddRun(req, "nextflow")
+	if err != nil {
+		t.Fatalf("AddRun: %v", err)
+	}
+	if second != "run-2" {
+		t.Fatalf("second id = %q, want run-2", second)
+	}
+}
+
 func TestPostgresAddGetUpdate(t *testing.T) {
 	db := postgresTestDB(t)
 	truncateRuns(t, db)
