@@ -2,6 +2,7 @@ package schema
 
 import (
 	"entgo.io/ent"
+	"entgo.io/ent/dialect"
 	"entgo.io/ent/schema/edge"
 	"entgo.io/ent/schema/field"
 	"entgo.io/ent/schema/index"
@@ -20,20 +21,21 @@ type TaskLog struct {
 // Fields of the TaskLog.
 func (TaskLog) Fields() []ent.Field {
 	return []ent.Field{
-		field.Int("position"),
-		field.String("run_task_logs").Immutable(),
-		field.String("task_id"),
-		field.String("name"),
+		field.Int("id").SchemaType(map[string]string{dialect.Postgres: "serial"}),
+		field.Int("position").SchemaType(map[string]string{dialect.Postgres: "integer"}),
+		field.String("run_task_logs").SchemaType(postgresText).Immutable(),
+		field.String("task_id").SchemaType(postgresText),
+		field.String("name").SchemaType(postgresText),
 		// Pointer-typed JSON so the generated Go type is *[]string, matching
 		// wes.TaskLog exactly (see the note in runlog.go).
 		field.JSON("cmd", (*[]string)(nil)).Optional(),
-		field.String("start_time").Optional().Nillable(),
-		field.String("end_time").Optional().Nillable(),
-		field.String("stdout").Optional().Nillable(),
-		field.String("stderr").Optional().Nillable(),
+		field.String("start_time").SchemaType(postgresText).Optional().Nillable(),
+		field.String("end_time").SchemaType(postgresText).Optional().Nillable(),
+		field.String("stdout").SchemaType(postgresText).Optional().Nillable(),
+		field.String("stderr").SchemaType(postgresText).Optional().Nillable(),
 		field.Int32("exit_code").Optional().Nillable(),
 		field.JSON("system_logs", (*[]string)(nil)).Optional(),
-		field.String("tes_uri").Optional().Nillable(),
+		field.String("tes_uri").SchemaType(postgresText).Optional().Nillable(),
 	}
 }
 

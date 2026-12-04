@@ -32,6 +32,9 @@ jobs:
           check-latest: true
           cache: true
 
+      - name: Check generated ent client
+        run: make gen-ent-check
+
       - name: Check Go formatting
         run: make fmt-check
 

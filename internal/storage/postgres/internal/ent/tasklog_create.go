@@ -142,6 +142,12 @@ func (_c *TaskLogCreate) SetNillableTesURI(v *string) *TaskLogCreate {
 	return _c
 }
 
+// SetID sets the "id" field.
+func (_c *TaskLogCreate) SetID(v int) *TaskLogCreate {
+	_c.mutation.SetID(v)
+	return _c
+}
+
 // SetRunID sets the "run" edge to the Run entity by ID.
 func (_c *TaskLogCreate) SetRunID(id string) *TaskLogCreate {
 	_c.mutation.SetRunID(id)
@@ -216,8 +222,10 @@ func (_c *TaskLogCreate) sqlSave(ctx context.Context) (*TaskLog, error) {
 		}
 		return nil, err
 	}
-	id := _spec.ID.Value.(int64)
-	_node.ID = int(id)
+	if _spec.ID.Value != _node.ID {
+		id := _spec.ID.Value.(int64)
+		_node.ID = int(id)
+	}
 	_c.mutation.id = &_node.ID
 	_c.mutation.done = true
 	return _node, nil
@@ -229,6 +237,10 @@ func (_c *TaskLogCreate) createSpec() (*TaskLog, *sqlgraph.CreateSpec) {
 		_spec = sqlgraph.NewCreateSpec(tasklog.Table, sqlgraph.NewFieldSpec(tasklog.FieldID, field.TypeInt))
 	)
 	_spec.OnConflict = _c.conflict
+	if id, ok := _c.mutation.ID(); ok {
+		_node.ID = id
+		_spec.ID.Value = id
+	}
 	if value, ok := _c.mutation.Position(); ok {
 		_spec.SetField(tasklog.FieldPosition, field.TypeInt, value)
 		_node.Position = value
@@ -534,17 +546,23 @@ func (u *TaskLogUpsert) ClearTesURI() *TaskLogUpsert {
 	return u
 }
 
-// UpdateNewValues updates the mutable fields using the new values that were set on create.
+// UpdateNewValues updates the mutable fields using the new values that were set on create except the ID field.
 // Using this option is equivalent to using:
 //
 //	client.TaskLog.Create().
 //		OnConflict(
 //			sql.ResolveWithNewValues(),
+//			sql.ResolveWith(func(u *sql.UpdateSet) {
+//				u.SetIgnore(tasklog.FieldID)
+//			}),
 //		).
 //		Exec(ctx)
 func (u *TaskLogUpsertOne) UpdateNewValues() *TaskLogUpsertOne {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWithNewValues())
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
+		if _, exists := u.create.mutation.ID(); exists {
+			s.SetIgnore(tasklog.FieldID)
+		}
 		if _, exists := u.create.mutation.RunTaskLogs(); exists {
 			s.SetIgnore(tasklog.FieldRunTaskLogs)
 		}
@@ -882,7 +900,7 @@ func (_c *TaskLogCreateBulk) Save(ctx context.Context) ([]*TaskLog, error) {
 					return nil, err
 				}
 				mutation.id = &nodes[i].ID
-				if specs[i].ID.Value != nil {
+				if specs[i].ID.Value != nil && nodes[i].ID == 0 {
 					id := specs[i].ID.Value.(int64)
 					nodes[i].ID = int(id)
 				}
@@ -972,12 +990,18 @@ type TaskLogUpsertBulk struct {
 //	client.TaskLog.Create().
 //		OnConflict(
 //			sql.ResolveWithNewValues(),
+//			sql.ResolveWith(func(u *sql.UpdateSet) {
+//				u.SetIgnore(tasklog.FieldID)
+//			}),
 //		).
 //		Exec(ctx)
 func (u *TaskLogUpsertBulk) UpdateNewValues() *TaskLogUpsertBulk {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWithNewValues())
 	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
 		for _, b := range u.create.builders {
+			if _, exists := b.mutation.ID(); exists {
+				s.SetIgnore(tasklog.FieldID)
+			}
 			if _, exists := b.mutation.RunTaskLogs(); exists {
 				s.SetIgnore(tasklog.FieldRunTaskLogs)
 			}

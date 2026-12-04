@@ -3,11 +3,14 @@ package schema
 
 import (
 	"entgo.io/ent"
+	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/entsql"
 	"entgo.io/ent/schema/edge"
 	"entgo.io/ent/schema/field"
 	"entgo.io/ent/schema/index"
 )
+
+var postgresText = map[string]string{dialect.Postgres: "text"}
 
 // Run is the server-side record for a single WES run: the submitted RunRequest
 // plus the state the watcher tracks while the run advances.
@@ -31,25 +34,25 @@ func (Run) Fields() []ent.Field {
 		// The WES run id ("run-N"), allocated from the run_id_seq sequence so
 		// concurrent Turbine processes share one monotonic counter and the ids
 		// stay interchangeable with the in-memory backend.
-		field.String("id").Immutable(),
-		field.String("engine_name"),
+		field.String("id").SchemaType(postgresText).Immutable(),
+		field.String("engine_name").SchemaType(postgresText),
 		// WES state as a plain string (see dbi.IsTerminalState). Deliberately not
 		// a Postgres enum: adding a state would otherwise require a schema
 		// migration on every WES spec change.
-		field.String("state"),
-		field.String("backend_id").Default(""),
-		field.String("output_dir").Default(""),
-		field.String("dispatch_token").Default(""),
+		field.String("state").SchemaType(postgresText),
+		field.String("backend_id").SchemaType(postgresText).Default(""),
+		field.String("output_dir").SchemaType(postgresText).Default(""),
+		field.String("dispatch_token").SchemaType(postgresText).Default(""),
 		field.Time("dispatch_started_at").Optional().Nillable(),
 
 		// wes.RunRequest — required scalars.
-		field.String("workflow_url"),
-		field.String("workflow_type"),
-		field.String("workflow_type_version"),
+		field.String("workflow_url").SchemaType(postgresText),
+		field.String("workflow_type").SchemaType(postgresText),
+		field.String("workflow_type_version").SchemaType(postgresText),
 
 		// wes.RunRequest — optional scalars.
-		field.String("workflow_engine").Optional().Nillable(),
-		field.String("workflow_engine_version").Optional().Nillable(),
+		field.String("workflow_engine").SchemaType(postgresText).Optional().Nillable(),
+		field.String("workflow_engine_version").SchemaType(postgresText).Optional().Nillable(),
 
 		// wes.RunRequest — arbitrary maps, opaque by spec. Pointer types so the
 		// generated Go type is *map[...] and matches wes.RunRequest exactly

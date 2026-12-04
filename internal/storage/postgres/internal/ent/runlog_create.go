@@ -118,6 +118,12 @@ func (_c *RunLogCreate) SetSystemLogs(v *[]string) *RunLogCreate {
 	return _c
 }
 
+// SetID sets the "id" field.
+func (_c *RunLogCreate) SetID(v int) *RunLogCreate {
+	_c.mutation.SetID(v)
+	return _c
+}
+
 // SetRunID sets the "run" edge to the Run entity by ID.
 func (_c *RunLogCreate) SetRunID(id string) *RunLogCreate {
 	_c.mutation.SetRunID(id)
@@ -180,8 +186,10 @@ func (_c *RunLogCreate) sqlSave(ctx context.Context) (*RunLog, error) {
 		}
 		return nil, err
 	}
-	id := _spec.ID.Value.(int64)
-	_node.ID = int(id)
+	if _spec.ID.Value != _node.ID {
+		id := _spec.ID.Value.(int64)
+		_node.ID = int(id)
+	}
 	_c.mutation.id = &_node.ID
 	_c.mutation.done = true
 	return _node, nil
@@ -193,6 +201,10 @@ func (_c *RunLogCreate) createSpec() (*RunLog, *sqlgraph.CreateSpec) {
 		_spec = sqlgraph.NewCreateSpec(runlog.Table, sqlgraph.NewFieldSpec(runlog.FieldID, field.TypeInt))
 	)
 	_spec.OnConflict = _c.conflict
+	if id, ok := _c.mutation.ID(); ok {
+		_node.ID = id
+		_spec.ID.Value = id
+	}
 	if value, ok := _c.mutation.Name(); ok {
 		_spec.SetField(runlog.FieldName, field.TypeString, value)
 		_node.Name = &value
@@ -444,16 +456,24 @@ func (u *RunLogUpsert) ClearSystemLogs() *RunLogUpsert {
 	return u
 }
 
-// UpdateNewValues updates the mutable fields using the new values that were set on create.
+// UpdateNewValues updates the mutable fields using the new values that were set on create except the ID field.
 // Using this option is equivalent to using:
 //
 //	client.RunLog.Create().
 //		OnConflict(
 //			sql.ResolveWithNewValues(),
+//			sql.ResolveWith(func(u *sql.UpdateSet) {
+//				u.SetIgnore(runlog.FieldID)
+//			}),
 //		).
 //		Exec(ctx)
 func (u *RunLogUpsertOne) UpdateNewValues() *RunLogUpsertOne {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWithNewValues())
+	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
+		if _, exists := u.create.mutation.ID(); exists {
+			s.SetIgnore(runlog.FieldID)
+		}
+	}))
 	return u
 }
 
@@ -738,7 +758,7 @@ func (_c *RunLogCreateBulk) Save(ctx context.Context) ([]*RunLog, error) {
 					return nil, err
 				}
 				mutation.id = &nodes[i].ID
-				if specs[i].ID.Value != nil {
+				if specs[i].ID.Value != nil && nodes[i].ID == 0 {
 					id := specs[i].ID.Value.(int64)
 					nodes[i].ID = int(id)
 				}
@@ -828,10 +848,20 @@ type RunLogUpsertBulk struct {
 //	client.RunLog.Create().
 //		OnConflict(
 //			sql.ResolveWithNewValues(),
+//			sql.ResolveWith(func(u *sql.UpdateSet) {
+//				u.SetIgnore(runlog.FieldID)
+//			}),
 //		).
 //		Exec(ctx)
 func (u *RunLogUpsertBulk) UpdateNewValues() *RunLogUpsertBulk {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWithNewValues())
+	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
+		for _, b := range u.create.builders {
+			if _, exists := b.mutation.ID(); exists {
+				s.SetIgnore(runlog.FieldID)
+			}
+		}
+	}))
 	return u
 }
 

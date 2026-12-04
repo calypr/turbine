@@ -600,12 +600,20 @@ make gen-ent          # regenerate the internal/storage/postgres/internal/ent cl
 `make gen AUTO_INIT_SUBMODULE=1` to auto-fetch the submodule. `oapi-codegen` is pinned
 at `v2.8.0`.
 
-Edit the ent schemas in `internal/storage/postgres/schema/`. Then run
-`make gen-ent` to regenerate the client in
-`internal/storage/postgres/internal/ent/`. Commit the generated output. For
-database changes, add a matching Goose migration in
-`internal/storage/postgres/migrations/`. `Connect` applies those migrations in
-order.
+Edit the ent schemas in `internal/storage/postgres/schema/`. Run
+`make gen-ent` to regenerate the client and commit the generated output.
+For a database change, add a matching Goose migration in
+`internal/storage/postgres/migrations/`.
+
+CI runs `make gen-ent-check` to verify that generation matches the committed
+files. The Postgres integration job runs Goose and compares the ent-managed
+tables against the model. If they differ, the test prints the proposed SQL for review.
+You can run the same schema comparison locally by setting `TURBINE_TEST_PG_DSN`
+to a scratch Postgres database and running:
+
+```bash
+CGO_ENABLED=1 go test -run '^TestPostgresEntSchemaMatchesMigrations$' ./internal/storage/postgres
+```
 
 ---
 
@@ -614,7 +622,7 @@ order.
 | Group | Targets |
 |-------|---------|
 | Build / install | `build` (default → `./turbine`), `install` |
-| Codegen | `init-schemas`, `gen`, `gen-server`, `gen-client`, `gen-ent` |
+| Codegen | `init-schemas`, `gen`, `gen-server`, `gen-client`, `gen-ent`, `gen-ent-check` |
 | Run | `serve` |
 | Tests / coverage / docs | `test`, `test-unit`, `coverage`, `coverage-meaningful`, `coverage-full`, `docs`, `docs-serve` |
 | Plugins | `build-plugins`, `build-local-auth-plugin`, `build-gen3-auth-plugin` |

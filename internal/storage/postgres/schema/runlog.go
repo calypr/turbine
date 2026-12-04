@@ -2,6 +2,7 @@ package schema
 
 import (
 	"entgo.io/ent"
+	"entgo.io/ent/dialect"
 	"entgo.io/ent/schema/edge"
 	"entgo.io/ent/schema/field"
 )
@@ -18,15 +19,16 @@ type RunLog struct {
 // Fields of the RunLog.
 func (RunLog) Fields() []ent.Field {
 	return []ent.Field{
-		field.String("name").Optional().Nillable(),
+		field.Int("id").SchemaType(map[string]string{dialect.Postgres: "serial"}),
+		field.String("name").SchemaType(postgresText).Optional().Nillable(),
 		// Pointer-typed JSON so the generated Go type is *[]string, matching
 		// wes.Log exactly and preserving the nil-vs-empty distinction. A TEXT[]
 		// column could not represent "absent" separately from "empty".
 		field.JSON("cmd", (*[]string)(nil)).Optional(),
-		field.String("start_time").Optional().Nillable(),
-		field.String("end_time").Optional().Nillable(),
-		field.String("stdout").Optional().Nillable(),
-		field.String("stderr").Optional().Nillable(),
+		field.String("start_time").SchemaType(postgresText).Optional().Nillable(),
+		field.String("end_time").SchemaType(postgresText).Optional().Nillable(),
+		field.String("stdout").SchemaType(postgresText).Optional().Nillable(),
+		field.String("stderr").SchemaType(postgresText).Optional().Nillable(),
 		field.Int32("exit_code").Optional().Nillable(),
 		field.JSON("system_logs", (*[]string)(nil)).Optional(),
 	}
