@@ -3,7 +3,6 @@ SHELL := /bin/bash
 OAPI_CODEGEN ?= go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.8.0
 REDOCLY_IMAGE ?= redocly/cli:latest
 YQ_IMAGE ?= mikefarah/yq:latest
-MKDOCS_IMAGE ?= squidfunk/mkdocs-material:latest
 OPENAPI_DIR ?= api/wes
 CODEGEN_CONFIG_DIR ?= api/wes/codegen
 
@@ -39,7 +38,7 @@ build:
 
 .PHONY: install
 install:
-	@GOCACHE="$(GOCACHE)" go install ./...
+	@CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go install ./...
 
 .PHONY: gen
 gen:
@@ -183,44 +182,17 @@ test-runner-stop:
 .PHONY: test-unit
 test-unit:
 	GOCACHE="$(GOCACHE)" go clean -testcache
-	@PKGS=$$(go list ./... | grep -Ev '/cmd/server$$|/tests/endpoints$$'); \
-	  CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test -v -count=1 $$PKGS
+	@set -euo pipefail; \
+	PKGS=$$(CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go list ./... | grep -v '/cmd/server$$'); \
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test -v -count=1 $$PKGS
 
 .PHONY: coverage
 coverage:
-	chmod +x ./scripts/run_coverage.sh
-	./scripts/run_coverage.sh
-
-.PHONY: coverage-meaningful
-coverage-meaningful:
-	chmod +x ./scripts/run_coverage.sh
-	COVERAGE_SCOPE=meaningful ./scripts/run_coverage.sh
-
-.PHONY: coverage-full
-coverage-full:
-	chmod +x ./scripts/run_coverage.sh
-	COVERAGE_SCOPE=full ./scripts/run_coverage.sh
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test -cover ./...
 
 .PHONY: serve
 serve:
-	go run . serve $(ARGS)
-
-.PHONY: docs
-docs:
-	docker run --rm \
-	  -v "$(PWD):/docs" \
-	  --user "$$(id -u):$$(id -g)" \
-	  $(MKDOCS_IMAGE) \
-	  build --strict
-
-.PHONY: docs-serve
-docs-serve:
-	docker run --rm $$(test -t 0 && echo -it) \
-	  -v "$(PWD):/docs" \
-	  --user "$$(id -u):$$(id -g)" \
-	  -p 8000:8000 \
-	  $(MKDOCS_IMAGE) \
-	  serve -a 0.0.0.0:8000
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go run . serve $(ARGS)
 
 .PHONY: release-plan
 release-plan:
@@ -360,17 +332,6 @@ release-client: release-check-clean-client release-check-client-tag release-test
 	git tag -a "$$tag" -m "Release $$tag"; \
 	git push "$(REMOTE)" "$$tag"; \
 	echo "Released $$tag"
-
-.PHONY: build-local-auth-plugin
-build-local-auth-plugin:
-	cd plugins/local_auth && go build -o ../../bin/local_auth_plugin .
-
-.PHONY: build-gen3-auth-plugin
-build-gen3-auth-plugin:
-	cd plugins/gen3_auth && go build -o ../../bin/gen3_auth_plugin .
-
-.PHONY: build-plugins
-build-plugins: build-local-auth-plugin build-gen3-auth-plugin
 
 # =============================================================================
 # Workflow runners

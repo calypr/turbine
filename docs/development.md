@@ -188,8 +188,6 @@ objects or stream log content through the WES API — the WES `run_log`
   runners. Nextflow and Sprocket provide working engine references.
 - Finish config wiring in `pkg/server/runner_setup.go`. Add the proxy branch,
   pass the configured server to proxy runners, and use `Runner.SetVersion`.
-- Repair or remove the Makefile coverage targets that reference the missing
-  `scripts/run_coverage.sh`.
 
 ### Building a new runner (from the `nextflow` template)
 
@@ -237,8 +235,9 @@ tests or a locally invoked container.
 
 ## 3. Setup and testing with the funnel/s2 framework
 
-Run `make test` for the Go suite. Docker is required for [local workflow
-tests](local-runner-tests.md) and full OpenAPI regeneration.
+Run `make test` for the Go suite or `make coverage` for per-package Go coverage.
+Docker is required for [local workflow tests](local-runner-tests.md) and full
+OpenAPI regeneration.
 
 ### CI checks
 
