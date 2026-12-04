@@ -13,6 +13,9 @@ SCHEMAS_SUBMODULE ?= ga4gh/workflow-execution-service-schemas
 
 AUTO_INIT_SUBMODULE ?= 0
 GOCACHE ?= $(PWD)/.gocache
+GOLANGCI_LINT ?= golangci-lint
+ACTIONLINT ?= go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+GOVULNCHECK ?= go run golang.org/x/vuln/cmd/govulncheck@v1.10.0
 REMOTE ?= origin
 VERSION ?=
 DRY_RUN ?= 0
@@ -105,10 +108,10 @@ gen-client:
 
 .PHONY: gen-ent
 gen-ent:
-	@set -e; echo "Regenerating the ent client for the dbi Postgres schema..."; \
-	cd dbi/ent; go generate ./...; \
-	echo "Generated the ent client into ./dbi/ent (schema: dbi/ent/schema)"; \
-	echo "Note: schema changes also need a goose migration in dbi/migrations - ent's auto-migration is not used.";
+	@set -e; echo "Regenerating the ent client for the Postgres schema..."; \
+	cd internal/storage/postgres/internal/ent; go generate ./...; \
+	echo "Generated the ent client into ./internal/storage/postgres/internal/ent (schema: internal/storage/postgres/internal/ent/schema)"; \
+	echo "Note: schema changes also need a goose migration in internal/storage/postgres/migrations - ent's auto-migration is not used.";
 
 .PHONY: fmt
 fmt:
@@ -116,12 +119,23 @@ fmt:
 
 .PHONY: fmt-check
 fmt-check:
-	@files=$$(gofmt -l .); \
+	@set -eo pipefail; \
+	files=$$(git ls-files -z --cached --others --exclude-standard -- '*.go' | xargs -0 gofmt -l); \
 	if [[ -n "$$files" ]]; then \
 	  echo "Files not formatted with gofmt:"; \
 	  printf "%s\n" "$$files"; \
 	  exit 1; \
 	fi
+
+.PHONY: lint lint-workflows vulncheck
+lint: fmt-check
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" $(GOLANGCI_LINT) run ./...
+
+lint-workflows:
+	GOCACHE="$(GOCACHE)" $(ACTIONLINT)
+
+vulncheck:
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" $(GOVULNCHECK) ./...
 
 .PHONY: test
 test:

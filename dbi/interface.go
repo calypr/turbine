@@ -1,11 +1,17 @@
 package dbi
 
 import (
+	"errors"
 	"time"
 
 	"github.com/calypr/turbine/apigen/server/wes"
-	"github.com/calypr/turbine/config"
 )
+
+// ErrNotConnected means the store has not been opened.
+var ErrNotConnected = errors.New("dbi: not connected")
+
+// ErrNotFound means the requested run does not exist.
+var ErrNotFound = errors.New("dbi: run not found")
 
 // RunRecord is the full server-side record for a single WES run. It extends
 // the WES RunRequest with the server-tracked state: the current WES state, the
@@ -39,7 +45,7 @@ type RunRecord struct {
 
 // Database is the persistence backend for WES runs. All state read by the WES
 // handlers and written by the background watcher flows through this interface,
-// so the in-memory and future SQL implementations behave identically.
+// so the server can use either storage backend.
 type Database interface {
 	Connect() error
 
@@ -88,21 +94,5 @@ func IsTerminalState(state wes.State) bool {
 		return true
 	default:
 		return false
-	}
-}
-
-// StartDatabase constructs and connects a Database from config. It returns a
-// nil Database (with a nil error) when no backend is configured, so callers may
-// fall back to an in-memory store.
-func StartDatabase(conf config.DatabaseConfig) (Database, error) {
-	switch {
-	case conf.Postgres != nil:
-		db := NewPostgres(conf.Postgres.DSN)
-		return db, db.Connect()
-	case conf.Memory != nil:
-		db := NewMemory()
-		return db, db.Connect()
-	default:
-		return nil, nil
 	}
 }

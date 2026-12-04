@@ -41,8 +41,8 @@ func (s *s3stub) serve() http.Handler {
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		switch {
-		case key == "":
+		switch key {
+		case "":
 			if r.Method == http.MethodHead {
 				if s.buckets[bucket] {
 					w.WriteHeader(http.StatusOK)

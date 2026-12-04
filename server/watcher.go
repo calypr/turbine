@@ -263,7 +263,9 @@ func (w *Watcher) finalize(runID string, state generated_wes.State) {
 			w.captureLogs(rec, runner)
 		}
 	}
-	w.srv.db.UpdateRunState(runID, state)
+	if err := w.srv.db.UpdateRunState(runID, state); err != nil {
+		slog.Warn("run state store failed", "run_id", runID, "state", state, "error", err)
+	}
 	w.clear(runID)
 }
 

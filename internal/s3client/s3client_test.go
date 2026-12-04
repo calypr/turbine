@@ -49,8 +49,8 @@ func (f *fakeS3) handler() http.Handler {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 
-		switch {
-		case key == "":
+		switch key {
+		case "":
 			// Bucket-level: HEAD existence, PUT create.
 			if r.Method == http.MethodHead {
 				if f.buckets[bucket] {

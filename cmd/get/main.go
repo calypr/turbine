@@ -65,7 +65,7 @@ func fetchRunLog(cmd *cobra.Command, client *generated_wes.Client, baseURL, runI
 	if err != nil {
 		return fmt.Errorf("get run log: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -93,7 +93,7 @@ func fetchStatus(cmd *cobra.Command, client *generated_wes.Client, baseURL, runI
 	if err != nil {
 		return fmt.Errorf("get run status: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {

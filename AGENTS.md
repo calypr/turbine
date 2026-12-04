@@ -20,7 +20,8 @@ via a [Funnel (TES)](https://github.com/calypr/funnel) backend.
 | `cmd/` | Cobra CLI. `serve` mounts the generated WES handlers on Fiber v3 at `/ga4gh/wes/v1` on `:9080`. |
 | `server/` | `WESServer` handlers (`wes_server.go`), the **dispatch/poll loop** (`watcher.go`), engine registration (`runner_setup.go`). |
 | `runner/` | The `Runner` interface (`interface.go`), `nextflow.go` and `sprocket.go` (working runners), `status.go` (TES→WES map), + 3 stubs. |
-| `dbi/` | `Database` interface (`interface.go`) + in-memory impl (`memory.go`) + Postgres impl (`postgres.go`, on the **ent** ORM over pgx, with goose migrations in `dbi/migrations/`) — the persistence seam. |
+| `dbi/` | Shared `Database` interface, run records, and storage errors. |
+| `internal/storage/` | In-memory and Postgres stores. Postgres owns its ent client and Goose migrations. |
 | `internal/tesclient` | Hand-rolled minimal GA4GH TES client (intentionally **not** generated). |
 | `runner_images/` | Runner **images** (Dockerfile + entrypoint + README). `echo`/`nextflow`/`sprocket` complete; others README-only stubs. |
 | `apigen/` | **Generated** OpenAPI bindings — committed, **do not hand-edit.** |
@@ -41,9 +42,9 @@ to build or run Turbine itself (generated bindings are committed).
 
 - **`apigen/**/wes.gen.go` is generated.** Never hand-edit; regenerate with
   `make gen` (Docker + Redocly + `yq`; `oapi-codegen` v2.8.0). Keep it tracked.
-- **`dbi/ent/**` is generated too** (everything except `dbi/ent/schema/`). Never
+- **`internal/storage/postgres/internal/ent/**` is generated too** (everything except `internal/storage/postgres/internal/ent/schema/`). Never
   hand-edit; regenerate with `make gen-ent` (no Docker needed) and keep it
-  tracked. Schema changes also need a goose migration in `dbi/migrations/` —
+  tracked. Schema changes also need a goose migration in `internal/storage/postgres/migrations/` —
   ent's auto-migration is deliberately not used.
 - **`DEVELOP.md` §2's status table lags the code — trust the source.** The
   WES→TES **dispatch bridge is implemented** (`server/watcher.go` calls
@@ -78,8 +79,8 @@ to build or run Turbine itself (generated bindings are committed).
   the model for testing a runner.
 - **Server / dispatch:** `server/wes_server.go` (handlers) +
   `server/watcher.go` (submit/poll loop).
-- **Persistence seam:** `dbi/interface.go` + `dbi/memory.go` + `dbi/postgres.go`
-  (ent ORM; schemas in `dbi/ent/schema/`, migrations in `dbi/migrations/`).
+- **Persistence seam:** `dbi/interface.go` + `internal/storage/memory/store.go` + `internal/storage/postgres/store.go`
+  (ent ORM; schemas in `internal/storage/postgres/internal/ent/schema/`, migrations in `internal/storage/postgres/migrations/`).
 - **New runner image:** copy the `runner_images/nextflow/` template
   (`Dockerfile`, `entrypoint.sh`, `tes.config.tpl`, `test/`, README) — see
   `DEVELOP.md §2` "Building a new runner". `test/test-runner.py` is the local

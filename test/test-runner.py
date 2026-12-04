@@ -1561,9 +1561,7 @@ def write_turbine_config(path: Path, args: argparse.Namespace) -> None:
     }
     if args.output_prefix:
         config["s3"]["output_prefix"] = args.output_prefix
-    # Only emit a `database` block when a backend is actually selected: an empty
-    # `database: {}` would be indistinguishable from "unset" to StartDatabase,
-    # but being explicit keeps the generated config readable for the memory case.
+    # Make the harness's storage choice visible in its generated config.
     if database_backend(args) == "postgres":
         config["database"] = {"postgres": {"dsn": postgres_dsn(args)}}
     else:

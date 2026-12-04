@@ -102,29 +102,6 @@ func (s *WESServer) Shutdown() {
 // Ensure WESServer implements StrictServerInterface at compile time.
 var _ generated_wes.StrictServerInterface = (*WESServer)(nil)
 
-// --- helpers ---
-
-// engineFor returns the runner selected for req, mirroring the engine
-// resolution rules: an explicitly requested engine, else the sole configured
-// engine, else nil.
-func (s *WESServer) engineFor(req *generated_wes.RunRequest) runner.Runner {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	if req.WorkflowEngine != nil && *req.WorkflowEngine != "" {
-		if r, ok := s.engines[*req.WorkflowEngine]; ok {
-			return r
-		}
-		return nil
-	}
-	if len(s.engines) == 1 {
-		for _, r := range s.engines {
-			return r
-		}
-	}
-	return nil
-}
-
 // --- StrictServerInterface ---
 
 func (s *WESServer) ListRuns(ctx context.Context, req generated_wes.ListRunsRequestObject) (generated_wes.ListRunsResponseObject, error) {
@@ -157,7 +134,7 @@ func (s *WESServer) RunWorkflow(ctx context.Context, req generated_wes.RunWorkfl
 	if err != nil {
 		return runWorkflowBadRequest(fmt.Sprintf("invalid multipart request: %v", err)), nil
 	}
-	defer form.RemoveAll()
+	defer func() { _ = form.RemoveAll() }()
 
 	workflowType := formValue(form.Value, "workflow_type")
 	workflowTypeVersion := formValue(form.Value, "workflow_type_version")
@@ -218,8 +195,7 @@ func (s *WESServer) RunWorkflow(ctx context.Context, req generated_wes.RunWorkfl
 	s.mu.RUnlock()
 	if outDir := s3cfg.RunOutputDir(runID); outDir != "" {
 		if err := s.db.SetOutputDir(runID, outDir); err != nil {
-			// Best-effort: the run is still recorded; we log but do not fail.
-			// The output will simply be unreported by GetRunLog.
+			slog.Warn("run output directory store failed", "run_id", runID, "error", err)
 		}
 	}
 

@@ -15,6 +15,7 @@ import (
 	generated_wes "github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
 	"github.com/calypr/turbine/dbi"
+	"github.com/calypr/turbine/internal/storage/memory"
 	"github.com/calypr/turbine/internal/tesclient"
 	"github.com/calypr/turbine/internal/wesclient"
 	"github.com/calypr/turbine/runner"
@@ -22,7 +23,7 @@ import (
 
 // newTestServer builds a WESServer backed by a fresh in-memory database.
 func newTestServer() (*WESServer, dbi.Database) {
-	db := dbi.NewMemory()
+	db := memory.New()
 	if err := db.Connect(); err != nil {
 		panic(err)
 	}
@@ -253,7 +254,7 @@ func TestClientRoundTripSubmitAndList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run workflow: %v", err)
 	}
-	defer createResp.Body.Close()
+	defer func() { _ = createResp.Body.Close() }()
 	if createResp.StatusCode != http.StatusOK {
 		t.Fatalf("create status = %d, want %d", createResp.StatusCode, http.StatusOK)
 	}
@@ -269,7 +270,7 @@ func TestClientRoundTripSubmitAndList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list runs: %v", err)
 	}
-	defer listResp.Body.Close()
+	defer func() { _ = listResp.Body.Close() }()
 	if listResp.StatusCode != http.StatusOK {
 		t.Fatalf("list status = %d, want %d", listResp.StatusCode, http.StatusOK)
 	}
