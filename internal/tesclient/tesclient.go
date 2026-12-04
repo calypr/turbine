@@ -242,7 +242,7 @@ func (c *Client) CreateTask(ctx context.Context, task Task) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("create task: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return "", fmt.Errorf("create task: unexpected status %s: %s", resp.Status, readBody(resp))
@@ -274,7 +274,7 @@ func (c *Client) GetTask(ctx context.Context, id string) (TaskStatus, error) {
 	if err != nil {
 		return out, fmt.Errorf("get task %s: %w", id, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return out, fmt.Errorf("get task %s: unexpected status %s: %s", id, resp.Status, readBody(resp))
@@ -317,7 +317,7 @@ func (c *Client) ListTasks(ctx context.Context, filter ListTasksFilter) (ListTas
 	if err != nil {
 		return out, fmt.Errorf("list tasks: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return out, fmt.Errorf("list tasks: unexpected status %s: %s", resp.Status, readBody(resp))

@@ -35,7 +35,7 @@ var Cmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("list runs: %w", err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
@@ -56,11 +56,15 @@ var Cmd = &cobra.Command{
 		}
 
 		w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
-		fmt.Fprintln(w, "RUN ID\tSTATE")
+		if _, err := fmt.Fprintln(w, "RUN ID\tSTATE"); err != nil {
+			return err
+		}
 		for i := range *out.Runs {
 			item := (*out.Runs)[i]
 			runID, state := describe(item)
-			fmt.Fprintf(w, "%s\t%s\n", runID, state)
+			if _, err := fmt.Fprintf(w, "%s\t%s\n", runID, state); err != nil {
+				return err
+			}
 		}
 		return w.Flush()
 	},

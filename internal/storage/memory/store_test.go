@@ -1,4 +1,4 @@
-package dbi
+package memory
 
 import (
 	"testing"
@@ -7,7 +7,7 @@ import (
 )
 
 func TestMemoryAddGetUpdate(t *testing.T) {
-	db := NewMemory()
+	db := New()
 
 	// Not connected: operations must fail.
 	if _, err := db.AddRun(wes.RunRequest{WorkflowType: "CWL"}, "nextflow"); err == nil {
@@ -69,7 +69,7 @@ func TestMemoryAddGetUpdate(t *testing.T) {
 }
 
 func TestMemorySetLogRoundTrip(t *testing.T) {
-	db := NewMemory()
+	db := New()
 	if err := db.Connect(); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestMemorySetLogRoundTrip(t *testing.T) {
 }
 
 func TestMemoryErrors(t *testing.T) {
-	db := NewMemory()
+	db := New()
 	_ = db.Connect()
 
 	if _, err := db.GetRun("missing"); err == nil {
@@ -144,7 +144,7 @@ func TestMemoryErrors(t *testing.T) {
 }
 
 func TestMemoryListActiveAndAll(t *testing.T) {
-	db := NewMemory()
+	db := New()
 	_ = db.Connect()
 
 	r1, _ := db.AddRun(wes.RunRequest{WorkflowType: "CWL", WorkflowUrl: "a.cwl"}, "nextflow")
@@ -169,7 +169,7 @@ func TestMemoryListActiveAndAll(t *testing.T) {
 }
 
 func TestMemoryConcurrent(t *testing.T) {
-	db := NewMemory()
+	db := New()
 	_ = db.Connect()
 
 	const n = 100

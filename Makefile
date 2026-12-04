@@ -13,6 +13,9 @@ SCHEMAS_SUBMODULE ?= ga4gh/workflow-execution-service-schemas
 
 AUTO_INIT_SUBMODULE ?= 0
 GOCACHE ?= $(PWD)/.gocache
+GOLANGCI_LINT ?= golangci-lint
+ACTIONLINT ?= go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+GOVULNCHECK ?= go run golang.org/x/vuln/cmd/govulncheck@v1.10.0
 REMOTE ?= origin
 VERSION ?=
 DRY_RUN ?= 0
@@ -102,6 +105,47 @@ gen-client:
 	echo "Generating separate client bindings with oapi-codegen..."; \
 	$(OAPI_CODEGEN) -config "$(CLIENT_OAPI_WES_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > apigen/client/wes/wes.gen.go; \
 	echo "Generated WES client bindings into ./apigen/client/wes/wes.gen.go";
+
+.PHONY: gen-ent gen-ent-check
+gen-ent:
+	@set -e; echo "Regenerating the ent client for the Postgres schema..."; \
+	go generate ./internal/storage/postgres; \
+	echo "Generated the ent client into ./internal/storage/postgres/internal/generated/ent (schema: internal/storage/postgres/schema)"; \
+	echo "Note: schema changes also need a goose migration in internal/storage/postgres/migrations - ent's auto-migration is not used.";
+
+gen-ent-check: gen-ent
+	@set -e; \
+	changed=$$(git diff --name-status -- go.mod go.sum internal/storage/postgres/internal/generated/ent); \
+	untracked=$$(git ls-files --others --exclude-standard -- internal/storage/postgres/internal/generated/ent); \
+	if [[ -n "$$changed" || -n "$$untracked" ]]; then \
+	  echo "Ent generation changed the following files. Run make gen-ent and include its output."; \
+	  printf "%s\n" "$$changed" "$$untracked"; \
+	  exit 1; \
+	fi
+
+.PHONY: fmt
+fmt:
+	gofmt -l -w .
+
+.PHONY: fmt-check
+fmt-check:
+	@set -eo pipefail; \
+	files=$$(git ls-files -z --cached --others --exclude-standard -- '*.go' | xargs -0 gofmt -l); \
+	if [[ -n "$$files" ]]; then \
+	  echo "Files not formatted with gofmt:"; \
+	  printf "%s\n" "$$files"; \
+	  exit 1; \
+	fi
+
+.PHONY: lint lint-workflows vulncheck
+lint: fmt-check
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" $(GOLANGCI_LINT) run ./...
+
+lint-workflows:
+	GOCACHE="$(GOCACHE)" $(ACTIONLINT)
+
+vulncheck:
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" $(GOVULNCHECK) ./...
 
 .PHONY: test
 test:

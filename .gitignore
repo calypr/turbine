@@ -16,6 +16,8 @@
 /.funnel/
 # Local S3 (S2) install dir (make s2 / funnel-run; holds the built s2-server + data)
 /.s2/
+# Postgres test-backend workdir (test-runner.py postgres; holds its log/PID file)
+/.postgres/
 
 # Go
 vendor/

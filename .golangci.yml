@@ -1,0 +1,19 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - errcheck
+    - gosec
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+  settings:
+    gosec:
+      includes:
+        - G201 # SQL query assembled with a format string.
+        - G202 # SQL query assembled with string concatenation.
+        - G402 # Weak TLS configuration.
+  exclusions:
+    generated: strict

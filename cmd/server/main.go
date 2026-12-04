@@ -19,6 +19,8 @@ import (
 	generated_wes "github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
 	"github.com/calypr/turbine/dbi"
+	"github.com/calypr/turbine/internal/storage/memory"
+	"github.com/calypr/turbine/internal/storage/postgres"
 	wes "github.com/calypr/turbine/server"
 )
 
@@ -48,6 +50,16 @@ func loadConfig(configPath string) (config.Config, error) {
 		return cfg, fmt.Errorf("parse config file: %w", err)
 	}
 	return cfg, nil
+}
+
+func openDatabase(conf config.DatabaseConfig) (dbi.Database, error) {
+	var db dbi.Database
+	if conf.Postgres != nil {
+		db = postgres.New(conf.Postgres.DSN)
+	} else {
+		db = memory.New()
+	}
+	return db, db.Connect()
 }
 
 var Cmd = &cobra.Command{
@@ -81,15 +93,9 @@ var Cmd = &cobra.Command{
 
 		// Open the persistence backend (source of truth for run state). When no
 		// backend is configured, fall back to the in-memory store.
-		db, err := dbi.StartDatabase(cfg.Database)
+		db, err := openDatabase(cfg.Database)
 		if err != nil {
 			fatal("failed to start database", "err", err)
-		}
-		if db == nil {
-			db = dbi.NewMemory()
-			if err := db.Connect(); err != nil {
-				fatal("failed to connect in-memory database", "err", err)
-			}
 		}
 
 		// Generate OpenAPI routes as net/http handlers, then mount them on Fiber v3.

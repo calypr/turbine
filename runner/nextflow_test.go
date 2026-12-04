@@ -400,10 +400,10 @@ func fakeTESWithLogs(taskStatus string, managerID string, runID string) *httptes
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ga4gh/tes/v1/tasks/"+managerID, func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"id":     managerID,
-			"name":   "nextflow-manager",
-			"state":  taskStatus,
-			"tags":   map[string]string{RunIDTag: runID},
+			"id":    managerID,
+			"name":  "nextflow-manager",
+			"state": taskStatus,
+			"tags":  map[string]string{RunIDTag: runID},
 			"logs": []map[string]any{
 				{
 					"start_time":  "2026-01-01T00:00:00Z",

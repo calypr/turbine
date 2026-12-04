@@ -1,65 +1,60 @@
-package dbi
+package memory
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/calypr/turbine/apigen/server/wes"
+	"github.com/calypr/turbine/dbi"
 )
 
-// ErrNotConnected is returned by operations performed before Connect.
-var ErrNotConnected = errors.New("dbi: not connected")
-
-// ErrNotFound is returned when an operation references an unknown run id.
-var ErrNotFound = errors.New("dbi: run not found")
-
-// memory is an in-memory implementation of Database.
+// Store is an in-memory implementation of Database.
 //
 // Runs are stored keyed by id. AddRun generates ids in the same "run-N"
 // scheme used by the WES server, so the two stay interchangeable. Values are
 // stored as pointers so UpdateRun can mutate them in place, and GetRun
 // returns a deep copy so callers cannot mutate stored state.
-type memory struct {
+type Store struct {
 	mu        sync.RWMutex
 	connected bool
-	runs      map[string]*RunRecord
+	runs      map[string]*dbi.RunRecord
 	nextID    atomic.Int64
 }
 
-// NewMemory returns a new in-memory Database. Call Connect before use.
-func NewMemory() Database {
-	return &memory{runs: make(map[string]*RunRecord)}
+// New returns a new in-memory Database. Call Connect before use.
+func New() *Store {
+	return &Store{runs: make(map[string]*dbi.RunRecord)}
 }
 
 // Connect marks the database ready. It always succeeds.
-func (m *memory) Connect() error {
+func (m *Store) Connect() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.connected = true
 	return nil
 }
 
-func (m *memory) checkConnected() error {
+func (m *Store) checkConnected() error {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if !m.connected {
-		return ErrNotConnected
+		return dbi.ErrNotConnected
 	}
 	return nil
 }
 
 // AddRun deep-copies req and stores it under a freshly generated id (initially
 // in the INITIALIZING state), which is returned to the caller.
-func (m *memory) AddRun(req wes.RunRequest, engineName string) (string, error) {
+func (m *Store) AddRun(req wes.RunRequest, engineName string) (string, error) {
 	if err := m.checkConnected(); err != nil {
 		return "", err
 	}
 	id := fmt.Sprintf("run-%d", m.nextID.Add(1))
 
-	rec := &RunRecord{
+	rec := &dbi.RunRecord{
 		ID:         id,
 		Request:    cloneRunRequest(req),
 		State:      wes.INITIALIZING,
@@ -73,7 +68,7 @@ func (m *memory) AddRun(req wes.RunRequest, engineName string) (string, error) {
 
 // UpdateRunState sets the WES state for id. It returns an error if no run
 // exists for id.
-func (m *memory) UpdateRunState(id string, state wes.State) error {
+func (m *Store) UpdateRunState(id string, state wes.State) error {
 	if err := m.checkConnected(); err != nil {
 		return err
 	}
@@ -81,14 +76,14 @@ func (m *memory) UpdateRunState(id string, state wes.State) error {
 	defer m.mu.Unlock()
 	rec, ok := m.runs[id]
 	if !ok {
-		return ErrNotFound
+		return dbi.ErrNotFound
 	}
 	rec.State = state
 	return nil
 }
 
 // SetOutputDir records the s3:// output destination for id.
-func (m *memory) SetOutputDir(id string, dir string) error {
+func (m *Store) SetOutputDir(id string, dir string) error {
 	if err := m.checkConnected(); err != nil {
 		return err
 	}
@@ -96,15 +91,44 @@ func (m *memory) SetOutputDir(id string, dir string) error {
 	defer m.mu.Unlock()
 	rec, ok := m.runs[id]
 	if !ok {
-		return ErrNotFound
+		return dbi.ErrNotFound
 	}
 	rec.OutputDir = dir
 	return nil
 }
 
+func (m *Store) ClaimDispatch(id, token string, startedAt time.Time) (bool, error) {
+	if err := m.checkConnected(); err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.runs[id]
+	if !ok || rec.State != wes.INITIALIZING || rec.BackendID != "" || rec.DispatchToken != "" {
+		return false, nil
+	}
+	rec.DispatchToken = token
+	rec.DispatchStartedAt = &startedAt
+	return true, nil
+}
+
+func (m *Store) FailDispatch(id, token string) (bool, error) {
+	if err := m.checkConnected(); err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.runs[id]
+	if !ok || rec.State != wes.INITIALIZING || rec.BackendID != "" || rec.DispatchToken != token {
+		return false, nil
+	}
+	rec.State = wes.SYSTEMERROR
+	return true, nil
+}
+
 // SetBackendID records the runner's backend identifier for id. It returns an
 // error if no run exists for id.
-func (m *memory) SetBackendID(id string, backendID string) error {
+func (m *Store) SetBackendID(id string, backendID string) error {
 	if err := m.checkConnected(); err != nil {
 		return err
 	}
@@ -112,14 +136,14 @@ func (m *memory) SetBackendID(id string, backendID string) error {
 	defer m.mu.Unlock()
 	rec, ok := m.runs[id]
 	if !ok {
-		return ErrNotFound
+		return dbi.ErrNotFound
 	}
 	rec.BackendID = backendID
 	return nil
 }
 
 // SetLog records the run's top-level log and per-task logs for id.
-func (m *memory) SetLog(id string, log wes.Log, tasks []wes.TaskLog) error {
+func (m *Store) SetLog(id string, log wes.Log, tasks []wes.TaskLog) error {
 	if err := m.checkConnected(); err != nil {
 		return err
 	}
@@ -127,7 +151,7 @@ func (m *memory) SetLog(id string, log wes.Log, tasks []wes.TaskLog) error {
 	defer m.mu.Unlock()
 	rec, ok := m.runs[id]
 	if !ok {
-		return ErrNotFound
+		return dbi.ErrNotFound
 	}
 	rec.RunLog = cloneLog(log)
 	rec.TaskLogs = cloneTaskLogs(tasks)
@@ -136,29 +160,29 @@ func (m *memory) SetLog(id string, log wes.Log, tasks []wes.TaskLog) error {
 
 // GetRun returns a deep copy of the stored record, or an error if it does not
 // exist.
-func (m *memory) GetRun(id string) (RunRecord, error) {
+func (m *Store) GetRun(id string) (dbi.RunRecord, error) {
 	if err := m.checkConnected(); err != nil {
-		return RunRecord{}, err
+		return dbi.RunRecord{}, err
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	rec, ok := m.runs[id]
 	if !ok {
-		return RunRecord{}, ErrNotFound
+		return dbi.RunRecord{}, dbi.ErrNotFound
 	}
 	return cloneRecord(*rec), nil
 }
 
 // ListActiveRuns returns deep copies of all runs whose state is not terminal.
-func (m *memory) ListActiveRuns() ([]RunRecord, error) {
+func (m *Store) ListActiveRuns() ([]dbi.RunRecord, error) {
 	if err := m.checkConnected(); err != nil {
 		return nil, err
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := make([]RunRecord, 0, len(m.runs))
+	out := make([]dbi.RunRecord, 0, len(m.runs))
 	for _, rec := range m.runs {
-		if !IsTerminalState(rec.State) {
+		if !dbi.IsTerminalState(rec.State) {
 			out = append(out, cloneRecord(*rec))
 		}
 	}
@@ -166,22 +190,40 @@ func (m *memory) ListActiveRuns() ([]RunRecord, error) {
 }
 
 // ListAll returns deep copies of every stored run.
-func (m *memory) ListAll() ([]RunRecord, error) {
+func (m *Store) ListAll() ([]dbi.RunRecord, error) {
 	if err := m.checkConnected(); err != nil {
 		return nil, err
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := make([]RunRecord, 0, len(m.runs))
+	out := make([]dbi.RunRecord, 0, len(m.runs))
 	for _, rec := range m.runs {
 		out = append(out, cloneRecord(*rec))
 	}
 	return out, nil
 }
 
+func (m *Store) ListRunStatuses() ([]wes.RunStatus, error) {
+	if err := m.checkConnected(); err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]wes.RunStatus, 0, len(m.runs))
+	for _, rec := range m.runs {
+		state := rec.State
+		out = append(out, wes.RunStatus{RunId: rec.ID, State: &state})
+	}
+	return out, nil
+}
+
 // cloneRecord returns a deep copy of rec, detaching its request's interface
 // values (e.g. workflow_params) from the stored record.
-func cloneRecord(rec RunRecord) RunRecord {
+func cloneRecord(rec dbi.RunRecord) dbi.RunRecord {
+	if rec.DispatchStartedAt != nil {
+		startedAt := *rec.DispatchStartedAt
+		rec.DispatchStartedAt = &startedAt
+	}
 	rec.Request = cloneRunRequest(rec.Request)
 	rec.RunLog = cloneLog(rec.RunLog)
 	rec.TaskLogs = cloneTaskLogs(rec.TaskLogs)

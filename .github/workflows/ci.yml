@@ -2,53 +2,85 @@ name: CI
 
 on:
   push:
-    branches:
-      - '**'
+    branches: [main]
   pull_request:
-    branches:
-      - '**'
 
 permissions:
   contents: read
 
+env:
+  GO_VERSION: '1.26.x'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   quality:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
           cache: true
 
-      - name: Check formatting
-        run: |
-          mapfile -t files < <(find . \
-            \( -path './.git' -o -path './.s2' -o -path './.funnel' \) -prune -o \
-            -name '*.go' -print)
-          unformatted=$(gofmt -l "${files[@]}")
-          if [ -n "$unformatted" ]; then
-            echo "The following files need gofmt:"
-            echo "$unformatted"
-            exit 1
-          fi
+      - name: Check generated ent client
+        run: make gen-ent-check
 
-      - name: Go vet
-        run: go vet ./...
+      - name: Check Go formatting
+        run: make fmt-check
+
+      - name: Lint Go
+        uses: golangci/golangci-lint-action@v9
+        env:
+          CGO_ENABLED: '1'
+        with:
+          version: v2.15.0
+
+      - name: Lint GitHub Actions workflows
+        run: make lint-workflows GOCACHE="$(go env GOCACHE)"
+
+  vulnerabilities:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache: true
+
+      - name: Scan Go code and dependencies
+        run: make vulncheck GOCACHE="$(go env GOCACHE)"
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
           cache: true
 
       - name: Build
@@ -57,20 +89,44 @@ jobs:
       - name: Unit tests
         run: make test
 
+      - name: Set up Docker
+        uses: docker/setup-docker-action@v5
+
+      # The Postgres server comes from the harness itself (`test-runner.py
+      # postgres launch`) so CI exercises the same Docker deployment the
+      # `--database postgres` backend uses locally. `internal/storage/postgres/store_test.go`
+      # skips unless TURBINE_TEST_PG_DSN is set, so `make test` above never
+      # needs a database and only this step does.
+      - name: Start Postgres
+        run: |
+          python3 test/test-runner.py postgres launch
+          echo "TURBINE_TEST_PG_DSN=$(python3 test/test-runner.py postgres dsn)" >> "$GITHUB_ENV"
+
+      - name: Postgres dbi integration tests
+        run: CGO_ENABLED=1 go test -v -count=1 -run 'TestPostgres' ./internal/storage/postgres
+
+      - name: Stop Postgres
+        if: always()
+        run: python3 test/test-runner.py postgres stop
+
   conformance:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
-          go-version-file: go.mod
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
           cache: true
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.x'
           cache: pip
