@@ -24,6 +24,7 @@ jobs:
         uses: actions/checkout@v6
         with:
           persist-credentials: false
+          submodules: true
 
       - name: Set up Go
         uses: actions/setup-go@v6
@@ -32,8 +33,16 @@ jobs:
           check-latest: true
           cache: true
 
-      - name: Check generated ent client
-        run: make gen-ent-check
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+
+      - name: Set up Docker
+        uses: docker/setup-docker-action@v5
+
+      - name: Check generated bindings and runner defaults
+        run: make lint-contracts
 
       - name: Check Go formatting
         run: make fmt-check
@@ -94,7 +103,7 @@ jobs:
 
       # The Postgres server comes from the harness itself (`test-runner.py
       # postgres launch`) so CI exercises the same Docker deployment the
-      # `--database postgres` backend uses locally. `internal/storage/postgres/store_test.go`
+      # `--database postgres` backend uses locally. `pkg/storage/postgres/store_test.go`
       # skips unless TURBINE_TEST_PG_DSN is set, so `make test` above never
       # needs a database and only this step does.
       - name: Start Postgres
@@ -102,8 +111,8 @@ jobs:
           python3 test/test-runner.py postgres launch
           echo "TURBINE_TEST_PG_DSN=$(python3 test/test-runner.py postgres dsn)" >> "$GITHUB_ENV"
 
-      - name: Postgres dbi integration tests
-        run: CGO_ENABLED=1 go test -v -count=1 -run 'TestPostgres' ./internal/storage/postgres
+      - name: Postgres storage integration tests
+        run: CGO_ENABLED=1 go test -v -count=1 -run 'TestPostgres' ./pkg/storage/postgres
 
       - name: Stop Postgres
         if: always()

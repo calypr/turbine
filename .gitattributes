@@ -1,1 +1,3 @@
-internal/storage/postgres/internal/generated/ent/** linguist-generated=true
+pkg/client/generated/wes/wes.gen.go linguist-generated=true
+pkg/server/generated/wes/wes.gen.go linguist-generated=true
+pkg/storage/postgres/generated/ent/** linguist-generated=true

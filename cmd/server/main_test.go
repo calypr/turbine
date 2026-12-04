@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/calypr/turbine/config"
-	"github.com/calypr/turbine/internal/storage/memory"
-	"github.com/calypr/turbine/internal/storage/postgres"
+	"github.com/calypr/turbine/pkg/config"
+	"github.com/calypr/turbine/pkg/storage/memory"
+	"github.com/calypr/turbine/pkg/storage/postgres"
 )
 
 func TestLoadConfigYAMLRoundTrip(t *testing.T) {

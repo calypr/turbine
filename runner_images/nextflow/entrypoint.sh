@@ -13,7 +13,7 @@
 #   starts, and uploads the NXF_OUT directory (where the pipeline's publishDir
 #   lands its artifacts) back to S3 after `nextflow run` finishes. See
 #   runner_images/nextflow/test/main.nf for the publishDir wiring and
-#   runner/nextflow.go (buildTask) for the TES task I/O declarations.
+#   pkg/runner/nextflow.go (buildTask) for the TES task I/O declarations.
 #
 #   The NXF_S3_* variables are still honored (Nextflow's S3 provider may use
 #   them for any s3:// references inside pipeline sub-processes), but this

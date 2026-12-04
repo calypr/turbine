@@ -1,17 +1,12 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := build
-OPENAPI ?= ga4gh/workflow-execution-service-schemas/openapi/workflow_execution_service.openapi.yaml
 OAPI_CODEGEN ?= go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.8.0
-REDOCLY_IMAGE ?= redocly/cli:latest
-YQ_IMAGE ?= mikefarah/yq:latest
-MKDOCS_IMAGE ?= squidfunk/mkdocs-material:latest
-OPENAPI_DIR ?= apigen/openapi
-CODEGEN_CONFIG_DIR ?= apigen/codegen
-
-# Path to the GA4GH schemas git submodule (the canonical OpenAPI source of truth).
-SCHEMAS_SUBMODULE ?= ga4gh/workflow-execution-service-schemas
-
+REDOCLY_IMAGE ?= redocly/cli@sha256:7c66f62d9416d49a348f50abfe573328a679ab725d5d64187bc8a0c61bc24f67
+CODEGEN_CONFIG_DIR ?= api/wes/codegen
+WES_SCHEMA_DIR := api/wes/workflow-execution-service-schemas
+WES_SCHEMA_FILE := openapi/workflow_execution_service.openapi.yaml
 AUTO_INIT_SUBMODULE ?= 0
+
 GOCACHE ?= $(PWD)/.gocache
 GOLANGCI_LINT ?= golangci-lint
 ACTIONLINT ?= go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
@@ -26,97 +21,67 @@ CLIENT_TAG_PREFIX ?= client
 OAPI_WES_FIBER_CONFIG ?= $(CODEGEN_CONFIG_DIR)/oapi-wes.yaml
 CLIENT_OAPI_WES_CONFIG ?= $(CODEGEN_CONFIG_DIR)/client-oapi-wes.yaml
 
-
-.PHONY: init-schemas
-init-schemas:
-	@git submodule update --init --recursive --depth 1 "$(SCHEMAS_SUBMODULE)"
-
-GIT_VERSION ?= $(shell git describe --tags --always --match 'v[0-9]*' --dirty='-dirty' 2>/dev/null || echo dev)
-GIT_COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-GIT_BRANCH  ?= $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
-BUILD_DATE  ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-GIT_UPSTREAM ?= $(shell git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null || echo unknown)
-LDFLAGS     := -X github.com/calypr/turbine/internal/version.Version=$(GIT_VERSION) \
-               -X github.com/calypr/turbine/internal/version.GitCommit=$(GIT_COMMIT) \
-               -X github.com/calypr/turbine/internal/version.GitBranch=$(GIT_BRANCH) \
-               -X github.com/calypr/turbine/internal/version.BuildDate=$(BUILD_DATE) \
-               -X github.com/calypr/turbine/internal/version.GitUpstream=$(GIT_UPSTREAM)
-
 .PHONY: build
 build:
-	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go build -ldflags "$(LDFLAGS)" -o turbine .
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go build -o turbine .
 
 .PHONY: install
 install:
-	@GOCACHE="$(GOCACHE)" go install -ldflags "$(LDFLAGS)" ./...
+	@CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go install ./...
 
-.PHONY: gen
-gen:
+.PHONY: init-schemas
+init-schemas:
+	git submodule update --init --depth 1 -- "$(WES_SCHEMA_DIR)"
+
+$(WES_SCHEMA_DIR)/$(WES_SCHEMA_FILE):
+	@if [[ "$(AUTO_INIT_SUBMODULE)" != 1 ]]; then \
+	  echo "WES schema submodule is missing. Run make init-schemas." >&2; \
+	  exit 1; \
+	fi
+	@$(MAKE) init-schemas
+
+.PHONY: gen gen-client gen-server gen-wes-check
+gen-client: WES_BINDINGS := client
+gen-server: WES_BINDINGS := server
+gen gen-wes-check: WES_BINDINGS := client server
+gen gen-client gen-server gen-wes-check: $(WES_SCHEMA_DIR)/$(WES_SCHEMA_FILE)
 	@set -euo pipefail; \
+	schema=$$(docker run --rm -v "$(CURDIR)/$(WES_SCHEMA_DIR):/schema:ro" "$(REDOCLY_IMAGE)" \
+	  bundle "/schema/$(WES_SCHEMA_FILE)" --ext yaml); \
 	mkdir -p .tmp; \
-	spec="$(OPENAPI)"; \
-	if [[ ! -f "$$spec" ]]; then \
-		  if [[ "$(AUTO_INIT_SUBMODULE)" == "1" ]]; then \
-		    echo "OpenAPI spec '$$spec' not found. Initializing submodule..."; \
-		    git submodule update --init --recursive --depth 1 "$(SCHEMAS_SUBMODULE)"; \
-		  fi; \
-	fi; \
-	if [[ ! -f "$$spec" ]]; then \
-	  echo "ERROR: OpenAPI spec '$$spec' not found."; \
-	  echo "Run: make init-schemas"; \
-	  echo "Or: make gen AUTO_INIT_SUBMODULE=1"; \
-	  exit 1; \
-	fi; \
-	if ! command -v docker >/dev/null 2>&1; then \
-	  echo "ERROR: docker is required for 'make gen'."; \
-	  exit 1; \
-	fi; \
-	echo "Bundling canonical OpenAPI spec with Redocly..."; \
-	docker run --rm \
-	  --user "$$(id -u):$$(id -g)" \
-	  -v "$(PWD):/local" \
-	  $(REDOCLY_IMAGE) bundle /local/$$spec --output /local/.tmp/wes.base.yaml --ext yaml; \
-	mkdir -p "$(OPENAPI_DIR)" apigen; \
-	cp .tmp/wes.base.yaml "$(OPENAPI_DIR)/openapi.yaml"; \
-	docker run --rm \
-	  --user "$$(id -u):$$(id -g)" \
-	  -v "$(PWD):/local" \
-	  $(YQ_IMAGE) eval '.components.parameters.Checksum."x-go-name" = "ChecksumParameter"' -i /local/$(OPENAPI_DIR)/openapi.yaml; \
-	echo "Bundled canonical WES OpenAPI spec into ./$(OPENAPI_DIR)/openapi.yaml"; \
-	$(MAKE) gen-server; \
-	$(MAKE) gen-client
-
-.PHONY: gen-server
-gen-server:
-	@set -euo pipefail; \
-	mkdir -p apigen/server/wes ; \
-	echo "Generating standard-library strict server bindings for Fiber v3 with oapi-codegen..."; \
-	$(OAPI_CODEGEN) -config "$(OAPI_WES_FIBER_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > apigen/server/wes/wes.gen.go; \
-	echo "Generated Fiber v3-compatible strict server bindings into ./apigen/server/wes/wes.gen.go";
-
-.PHONY: gen-client
-gen-client:
-	@set -euo pipefail; \
-	mkdir -p apigen/client/wes ; \
-	if [[ ! -f "$(CLIENT_OAPI_WES_CONFIG)" ]]; then \
-	  echo "ERROR: client oapi-codegen config '$(CLIENT_OAPI_WES_CONFIG)' not found."; \
-	  exit 1; \
-	fi; \
-	echo "Generating separate client bindings with oapi-codegen..."; \
-	$(OAPI_CODEGEN) -config "$(CLIENT_OAPI_WES_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > apigen/client/wes/wes.gen.go; \
-	echo "Generated WES client bindings into ./apigen/client/wes/wes.gen.go";
+	tmp=$$(mktemp -d "$(CURDIR)/.tmp/wes.XXXXXX"); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	for kind in $(WES_BINDINGS); do \
+	  case "$$kind" in \
+	    client) config="$(CLIENT_OAPI_WES_CONFIG)" ;; \
+	    server) config="$(OAPI_WES_FIBER_CONFIG)" ;; \
+	  esac; \
+	  printf '%s\n' "$$schema" | $(OAPI_CODEGEN) -config "$$config" /dev/stdin > "$$tmp/$$kind.gen.go"; \
+	done; \
+	for kind in $(WES_BINDINGS); do \
+	  output="pkg/$$kind/generated/wes/wes.gen.go"; \
+	  if [[ "$@" == gen-wes-check ]]; then \
+	    if ! git ls-files --error-unmatch -- "$$output" >/dev/null || ! cmp -s "$$output" "$$tmp/$$kind.gen.go"; then \
+	      echo "$$output must be tracked and match the pinned WES schema. Run make gen-$$kind and commit the result." >&2; \
+	      exit 1; \
+	    fi; \
+	  else \
+	    mkdir -p "$$(dirname "$$output")"; \
+	    mv "$$tmp/$$kind.gen.go" "$$output"; \
+	  fi; \
+	done
 
 .PHONY: gen-ent gen-ent-check
 gen-ent:
 	@set -e; echo "Regenerating the ent client for the Postgres schema..."; \
-	go generate ./internal/storage/postgres; \
-	echo "Generated the ent client into ./internal/storage/postgres/internal/generated/ent (schema: internal/storage/postgres/schema)"; \
-	echo "Note: schema changes also need a goose migration in internal/storage/postgres/migrations - ent's auto-migration is not used.";
+	go generate ./pkg/storage/postgres; \
+	echo "Generated the ent client into ./pkg/storage/postgres/generated/ent (schema: pkg/storage/postgres/schema)"; \
+	echo "Note: schema changes also need a goose migration in pkg/storage/postgres/migrations - ent's auto-migration is not used.";
 
 gen-ent-check: gen-ent
 	@set -e; \
-	changed=$$(git diff --name-status -- go.mod go.sum internal/storage/postgres/internal/generated/ent); \
-	untracked=$$(git ls-files --others --exclude-standard -- internal/storage/postgres/internal/generated/ent); \
+	changed=$$(git diff --name-status -- go.mod go.sum pkg/storage/postgres/generated/ent); \
+	untracked=$$(git ls-files --others --exclude-standard -- pkg/storage/postgres/generated/ent); \
 	if [[ -n "$$changed" || -n "$$untracked" ]]; then \
 	  echo "Ent generation changed the following files. Run make gen-ent and include its output."; \
 	  printf "%s\n" "$$changed" "$$untracked"; \
@@ -137,9 +102,14 @@ fmt-check:
 	  exit 1; \
 	fi
 
-.PHONY: lint lint-workflows vulncheck
+.PHONY: lint lint-contracts lint-s2-pin lint-workflows vulncheck
 lint: fmt-check
 	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" $(GOLANGCI_LINT) run ./...
+
+lint-contracts: gen-wes-check gen-ent-check lint-s2-pin
+
+lint-s2-pin:
+	python3 test/lint-s2-pin.py
 
 lint-workflows:
 	GOCACHE="$(GOCACHE)" $(ACTIONLINT)
@@ -167,44 +137,17 @@ test-runner-stop:
 .PHONY: test-unit
 test-unit:
 	GOCACHE="$(GOCACHE)" go clean -testcache
-	@PKGS=$$(go list ./... | grep -Ev '/cmd/server$$|/tests/endpoints$$'); \
-	  CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test -v -count=1 $$PKGS
+	@set -euo pipefail; \
+	PKGS=$$(CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go list ./... | grep -v '/cmd/server$$'); \
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test -v -count=1 $$PKGS
 
 .PHONY: coverage
 coverage:
-	chmod +x ./scripts/run_coverage.sh
-	./scripts/run_coverage.sh
-
-.PHONY: coverage-meaningful
-coverage-meaningful:
-	chmod +x ./scripts/run_coverage.sh
-	COVERAGE_SCOPE=meaningful ./scripts/run_coverage.sh
-
-.PHONY: coverage-full
-coverage-full:
-	chmod +x ./scripts/run_coverage.sh
-	COVERAGE_SCOPE=full ./scripts/run_coverage.sh
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test -cover ./...
 
 .PHONY: serve
 serve:
-	go run . serve $(ARGS)
-
-.PHONY: docs
-docs:
-	docker run --rm \
-	  -v "$(PWD):/docs" \
-	  --user "$$(id -u):$$(id -g)" \
-	  $(MKDOCS_IMAGE) \
-	  build --strict
-
-.PHONY: docs-serve
-docs-serve:
-	docker run --rm $$(test -t 0 && echo -it) \
-	  -v "$(PWD):/docs" \
-	  --user "$$(id -u):$$(id -g)" \
-	  -p 8000:8000 \
-	  $(MKDOCS_IMAGE) \
-	  serve -a 0.0.0.0:8000
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go run . serve $(ARGS)
 
 .PHONY: release-plan
 release-plan:
@@ -248,7 +191,7 @@ release-check-clean:
 .PHONY: release-check-clean-apigen
 release-check-clean-apigen:
 	@set -euo pipefail; \
-	dirty="$$(git status --porcelain -- apigen)"; \
+	dirty="$$(git status --porcelain -- api/wes pkg/client/generated/wes pkg/server/generated/wes)"; \
 	if [[ -n "$$dirty" ]]; then \
 	  if [[ "$(DRY_RUN)" == "1" ]]; then \
 	    echo "WARN: apigen tree is dirty (dry run continuing)"; \
@@ -263,9 +206,7 @@ release-check-clean-apigen:
 .PHONY: release-check-clean-client
 release-check-clean-client:
 	@set -euo pipefail; \
-	# The client bindings live in apigen/client (no separate Go module), so scope the
-	# clean-tree check to that directory.
-	dirty="$$(git status --porcelain -- apigen/client)"; \
+	dirty="$$(git status --porcelain -- pkg/client/generated/wes)"; \
 	if [[ -n "$$dirty" ]]; then \
 	  if [[ "$(DRY_RUN)" == "1" ]]; then \
 	    echo "WARN: client tree is dirty (dry run continuing)"; \
@@ -310,8 +251,7 @@ release-test-apigen:
 	  echo "Skipping apigen tests (RUN_TESTS=$(RUN_TESTS))"; \
 	  exit 0; \
 	fi; \
-	cd apigen; \
-	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test ./...
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test ./pkg/client/generated/wes ./pkg/server/generated/wes
 
 .PHONY: release-test-client
 release-test-client:
@@ -320,8 +260,7 @@ release-test-client:
 	  echo "Skipping client tests (RUN_TESTS=$(RUN_TESTS))"; \
 	  exit 0; \
 	fi; \
-	# Client bindings live in apigen/client within the root module.
-	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test ./apigen/client/...
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test ./pkg/client/generated/wes
 
 .PHONY: release-apigen
 release-apigen: release-check-clean-apigen release-check-apigen-tag release-test-apigen
@@ -348,17 +287,6 @@ release-client: release-check-clean-client release-check-client-tag release-test
 	git tag -a "$$tag" -m "Release $$tag"; \
 	git push "$(REMOTE)" "$$tag"; \
 	echo "Released $$tag"
-
-.PHONY: build-local-auth-plugin
-build-local-auth-plugin:
-	cd plugins/local_auth && go build -o ../../bin/local_auth_plugin .
-
-.PHONY: build-gen3-auth-plugin
-build-gen3-auth-plugin:
-	cd plugins/gen3_auth && go build -o ../../bin/gen3_auth_plugin .
-
-.PHONY: build-plugins
-build-plugins: build-local-auth-plugin build-gen3-auth-plugin
 
 # =============================================================================
 # Workflow runners

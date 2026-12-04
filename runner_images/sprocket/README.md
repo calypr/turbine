@@ -61,7 +61,7 @@ directories.
 > compatible) and is syntax-checked with `dash -n`, `sh -n`, and `bash -n`.
 
 > **The config + workflow params are not rendered by the entrypoint.** Turbine
-> (the Go runner, `runner/sprocket.go`) renders `sprocket.toml` (including the
+> (the Go runner, `pkg/runner/sprocket.go`) renders `sprocket.toml` (including the
 > S3 auth block that carries the **secrets**) and `inputs.json`, uploads both to
 > the run's S3 work dir, and declares them as TES FILE inputs that Funnel
 > materializes into the container. The entrypoint only points Sprocket at those
@@ -86,7 +86,7 @@ docker run --rm \
 
 ### Environment contract
 
-The runner (Go side, `runner/sprocket.go`) emits this **non-secret** contract
+The runner (Go side, `pkg/runner/sprocket.go`) emits this **non-secret** contract
 into the TES task's `env`; the entrypoint consumes it. The S3 credentials are
 **not** in the env — they live inside the mounted `sprocket.toml`.
 
@@ -173,7 +173,7 @@ Requires a running Docker daemon.
 
 ## For the Turbine WES→TES bridge
 
-`runner/sprocket.go` already emits the top-level TES task (this runner image
+`pkg/runner/sprocket.go` already emits the top-level TES task (this runner image
 as `executors[0].image`, the env contract above in `env`, and a
 `/turbine/scratch` volume). A representative task:
 
