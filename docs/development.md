@@ -305,8 +305,9 @@ python3 test/test-runner.py --database postgres --postgres-dsn 'postgres://u:p@d
 ## Regenerating codegen (brief)
 
 [`api/wes/source.url`](../api/wes/source.url) pins the official GA4GH WES schema
-by commit. Redocly fetches it and bundles the external Service Info reference
-into a temporary file for oapi-codegen. Commit the generated Go bindings.
+by commit. Redocly fetches it and resolves the external Service Info reference.
+Make passes the result to oapi-codegen over standard input. Commit the
+generated Go bindings.
 
 ```bash
 make gen              # regenerate both WES bindings from the pinned URL

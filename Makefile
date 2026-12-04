@@ -32,17 +32,16 @@ gen-server: WES_BINDINGS := server
 gen gen-wes-check: WES_BINDINGS := client server
 gen gen-client gen-server gen-wes-check:
 	@set -euo pipefail; \
+	schema=$$(docker run --rm "$(REDOCLY_IMAGE)" bundle "$$(cat api/wes/source.url)" --ext yaml); \
 	mkdir -p .tmp; \
 	tmp=$$(mktemp -d "$(CURDIR)/.tmp/wes.XXXXXX"); \
 	trap 'rm -rf "$$tmp"' EXIT; \
-	docker run --rm --user "$$(id -u):$$(id -g)" -v "$$tmp:/bundle" "$(REDOCLY_IMAGE)" \
-	  bundle "$$(cat api/wes/source.url)" --output /bundle/openapi.yaml; \
 	for kind in $(WES_BINDINGS); do \
 	  case "$$kind" in \
 	    client) config="$(CLIENT_OAPI_WES_CONFIG)" ;; \
 	    server) config="$(OAPI_WES_FIBER_CONFIG)" ;; \
 	  esac; \
-	  $(OAPI_CODEGEN) -config "$$config" "$$tmp/openapi.yaml" > "$$tmp/$$kind.gen.go"; \
+	  printf '%s\n' "$$schema" | $(OAPI_CODEGEN) -config "$$config" /dev/stdin > "$$tmp/$$kind.gen.go"; \
 	done; \
 	for kind in $(WES_BINDINGS); do \
 	  output="pkg/$$kind/generated/wes/wes.gen.go"; \
