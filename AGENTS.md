@@ -40,11 +40,9 @@ to build or run Turbine itself (generated bindings are committed).
 
 ## Gotchas (read these first)
 
-- **`pkg/**/generated/wes/wes.gen.go` is generated.** Never hand-edit; regenerate with
-  `make gen` (Docker + Redocly + `yq`; `oapi-codegen` v2.8.0). Keep it tracked.
-- **`pkg/storage/postgres/generated/ent/**` is generated.** Edit the schemas
-  in `pkg/storage/postgres/schema/`, then run `make gen-ent` and keep the output
-  tracked. Use `pkg/storage/postgres/migrations/` for matching Goose migrations.
+- Run `make lint-contracts` to check generated WES and Ent code and the S2
+  release pin. See the [code generation guide](DEVELOP.md#regenerating-codegen-brief)
+  for the source schema and regeneration commands.
 - **`DEVELOP.md` §2's status table lags the code — trust the source.** The
   WES→TES **dispatch bridge is implemented** (`pkg/server/watcher.go` calls
   `runner.RunTask`, then polls `Status`) and the **DB abstraction exists**
@@ -53,15 +51,9 @@ to build or run Turbine itself (generated bindings are committed).
   `RunTask`/`Status` return `"not implemented"` errors, plus wiring them to config.
 - **`runner_setup.go` still sets versions with a `switch r.(type)`** even though
   `Runner` now has `SetVersion`. It works; it's a known inconsistency to clean up.
-- **S2 tracks `mojatter/s2` mainline, pinned at v0.33.0+** (`DEFAULTS["s2_commit"]`
-  in `test/test-runner.py`). The S3 "directory marker" keys (trailing `/`) that
-  Nextflow's `nf-amazon` S3 provider PUTs for an `s3://` work dir were refused
-  by design in mainline (see `mojatter/s2#275`, closed by `#483` taking the
-  opposite direction) **until [`#531`](https://github.com/mojatter/s2/pull/531),
-  released in v0.33.0**, which accepts them as directory markers. Keep the pin
-  at v0.33.0 or newer — downgrading to ≤v0.32.0 breaks S3-backed Nextflow work
-  dirs with `400 invalid name: work/<run>/`; see `DEVELOP.md §3` and
-  [`notes/nest-execution-plan.md`](notes/nest-execution-plan.md).
+- **S2 v0.33.0 added the S3 directory marker support Nextflow needs.**
+  The default `s2_commit` in `test/test-runner.py` is checked by `make lint-s2-pin`.
+  See [mojatter/s2#531](https://github.com/mojatter/s2/pull/531).
 - **Nextflow's work dir is now S3-backed when S3 output is configured**
   (`pkg/runner/nextflow.go` `buildTask` sets `NXF_WORK` to
   `S3Config.RunWorkDir(runID)`) — this is the fix for the nested-TES-sub-task

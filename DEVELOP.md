@@ -369,9 +369,12 @@ Both run with `CGO_ENABLED=1`. Coverage: `make coverage` / `make coverage-meanin
 ### CI checks
 
 GitHub Actions checks pull requests and pushes to `main` on the latest Go 1.26
-patch. Run the same checks locally with `make lint`, `make lint-workflows`, and
-`make vulncheck`. Install golangci-lint v2.15.0 for `make lint`. The other two
-targets fetch their pinned tools with Go.
+patch. Run `make lint`, `make lint-contracts`, `make lint-workflows`, and
+`make vulncheck` locally. Install golangci-lint v2.15.0 for `make lint`.
+
+`make lint-contracts` checks WES and Ent generation against the tracked Go
+files and checks that the default S2 release supports Nextflow directory
+markers. It uses Python 3 and the bundled WES spec in `api/wes/`.
 
 Go lint covers unchecked errors, ineffective assignments, unused code,
 `go vet`, Staticcheck, and targeted SQL and TLS checks. Generated files are
@@ -631,7 +634,7 @@ CGO_ENABLED=1 go test -run '^TestPostgresEntSchemaMatchesMigrations$' ./pkg/stor
 | Group | Targets |
 |-------|---------|
 | Build / install | `build` (default → `./turbine`), `install` |
-| Codegen | `init-schemas`, `gen`, `gen-server`, `gen-client`, `gen-ent`, `gen-ent-check` |
+| Codegen | `init-schemas`, `gen`, `gen-server`, `gen-client`, `gen-wes-check`, `gen-ent`, `gen-ent-check` |
 | Run | `serve` |
 | Tests / coverage / docs | `test`, `test-unit`, `coverage`, `coverage-meaningful`, `coverage-full`, `docs`, `docs-serve` |
 | Plugins | `build-plugins`, `build-local-auth-plugin`, `build-gen3-auth-plugin` |

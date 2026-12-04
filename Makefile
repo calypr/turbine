@@ -25,6 +25,8 @@ CLIENT_TAG_PREFIX ?= client
 
 OAPI_WES_FIBER_CONFIG ?= $(CODEGEN_CONFIG_DIR)/oapi-wes.yaml
 CLIENT_OAPI_WES_CONFIG ?= $(CODEGEN_CONFIG_DIR)/client-oapi-wes.yaml
+WES_SERVER_BINDINGS := pkg/server/generated/wes/wes.gen.go
+WES_CLIENT_BINDINGS := pkg/client/generated/wes/wes.gen.go
 
 
 .PHONY: init-schemas
@@ -78,22 +80,42 @@ gen:
 .PHONY: gen-server
 gen-server:
 	@set -euo pipefail; \
-	mkdir -p pkg/server/generated/wes ; \
+	mkdir -p "$(dir $(WES_SERVER_BINDINGS))"; \
 	echo "Generating standard-library strict server bindings for Fiber v3 with oapi-codegen..."; \
-	$(OAPI_CODEGEN) -config "$(OAPI_WES_FIBER_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > pkg/server/generated/wes/wes.gen.go; \
-	echo "Generated Fiber v3-compatible strict server bindings into ./pkg/server/generated/wes/wes.gen.go";
+	$(OAPI_CODEGEN) -config "$(OAPI_WES_FIBER_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > "$(WES_SERVER_BINDINGS)"; \
+	echo "Generated Fiber v3-compatible strict server bindings into $(WES_SERVER_BINDINGS)";
 
 .PHONY: gen-client
 gen-client:
 	@set -euo pipefail; \
-	mkdir -p pkg/client/generated/wes ; \
+	mkdir -p "$(dir $(WES_CLIENT_BINDINGS))"; \
 	if [[ ! -f "$(CLIENT_OAPI_WES_CONFIG)" ]]; then \
 	  echo "ERROR: client oapi-codegen config '$(CLIENT_OAPI_WES_CONFIG)' not found."; \
 	  exit 1; \
 	fi; \
 	echo "Generating separate client bindings with oapi-codegen..."; \
-	$(OAPI_CODEGEN) -config "$(CLIENT_OAPI_WES_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > pkg/client/generated/wes/wes.gen.go; \
-	echo "Generated WES client bindings into ./pkg/client/generated/wes/wes.gen.go";
+	$(OAPI_CODEGEN) -config "$(CLIENT_OAPI_WES_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > "$(WES_CLIENT_BINDINGS)"; \
+	echo "Generated WES client bindings into $(WES_CLIENT_BINDINGS)";
+
+.PHONY: gen-wes-check
+gen-wes-check:
+	@set -euo pipefail; \
+	if ! git ls-files --error-unmatch -- "$(WES_CLIENT_BINDINGS)" "$(WES_SERVER_BINDINGS)" >/dev/null; then \
+	  echo "Track both WES bindings after running make gen-client gen-server." >&2; \
+	  exit 1; \
+	fi; \
+	tmp=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	$(MAKE) gen-client gen-server \
+	  WES_CLIENT_BINDINGS="$$tmp/client.gen.go" WES_SERVER_BINDINGS="$$tmp/server.gen.go"; \
+	if ! cmp -s "$(WES_CLIENT_BINDINGS)" "$$tmp/client.gen.go"; then \
+	  echo "$(WES_CLIENT_BINDINGS) is stale. Run make gen-client and commit the result." >&2; \
+	  exit 1; \
+	fi; \
+	if ! cmp -s "$(WES_SERVER_BINDINGS)" "$$tmp/server.gen.go"; then \
+	  echo "$(WES_SERVER_BINDINGS) is stale. Run make gen-server and commit the result." >&2; \
+	  exit 1; \
+	fi
 
 .PHONY: gen-ent gen-ent-check
 gen-ent:
@@ -126,9 +148,14 @@ fmt-check:
 	  exit 1; \
 	fi
 
-.PHONY: lint lint-workflows vulncheck
+.PHONY: lint lint-contracts lint-s2-pin lint-workflows vulncheck
 lint: fmt-check
 	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" $(GOLANGCI_LINT) run ./...
+
+lint-contracts: gen-wes-check gen-ent-check lint-s2-pin
+
+lint-s2-pin:
+	python3 test/lint-s2-pin.py
 
 lint-workflows:
 	GOCACHE="$(GOCACHE)" $(ACTIONLINT)
