@@ -9,8 +9,8 @@ staging:
   - file: hello_world.cwl
     dest: s3://funnel/pipeline/hello_world.cwl
 
-# The workflow to submit (must match one of the staging dests).
-workflow: s3://funnel/pipeline/hello_world.cwl
+# Select the entrypoint in the packed CWL staged above.
+workflow: "s3://funnel/pipeline/hello_world.cwl#main"
 
 # WES workflow_params: the CWL `message` input.
 inputs:

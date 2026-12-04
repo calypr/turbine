@@ -22,7 +22,7 @@
 #   Optional:
 #     TES_USER / TES_PASSWORD  basic auth for the TES endpoint (optional);
 #                     passed to Toil as --tesUser/--tesPassword.
-#     TOIL_JOB_STORE  the Toil job store dir (default /turbine/jobstore); the
+#     TOIL_JOB_STORE  the Toil job store locator (default $TOIL_WORKDIR/jobstore); the
 #                     shared state dir the manager + workers read/write.
 #     TOIL_OUT        Toil --outdir (default /turbine/outputs).
 #     TOIL_WORKDIR    rw scratch dir for cwd + TMPDIR + the job file (default
@@ -58,9 +58,9 @@ fi
 TES_ENDPOINT="${TES_ENDPOINT%/}"
 
 # --- optional with defaults -------------------------------------------------
-TOIL_JOB_STORE="${TOIL_JOB_STORE:-/turbine/scratch/jobstore}"
 TOIL_OUT="${TOIL_OUT:-/turbine/outputs}"
 TOIL_WORKDIR="${TOIL_WORKDIR:-/turbine/scratch}"
+TOIL_JOB_STORE="${TOIL_JOB_STORE:-${TOIL_WORKDIR%/}/jobstore}"
 TOIL_INPUTS_PATH="${TOIL_INPUTS_PATH:-${TOIL_WORKDIR%/}/inputs.yaml}"
 TOIL_CLEAN="${TOIL_CLEAN:-onSuccess}"
 
@@ -103,7 +103,7 @@ fi
 case "$WORKFLOW_URL" in
     http://*|https://*) ;;
     *)
-        if [ ! -f "$WORKFLOW_URL" ]; then
+        if [ ! -f "${WORKFLOW_URL%%#*}" ]; then
             die "workflow CWL not found at $WORKFLOW_URL (expected a local path Funnel materialized)"
         fi
         ;;

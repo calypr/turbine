@@ -46,7 +46,7 @@ func toilEnv(t *testing.T, last *map[string]any) map[string]any {
 	return env
 }
 
-func TestToilRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
+func TestToilRunTaskBuildsExpectedTESTaskWithoutOutputBucket(t *testing.T) {
 	ts, last := captureTask()
 	defer ts.Close()
 
@@ -54,11 +54,13 @@ func TestToilRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 	req := wes.RunRequest{
 		WorkflowType:        "CWL",
 		WorkflowTypeVersion: "v1.0",
-		WorkflowUrl:         "s3://funnel/pipeline/hello_world.cwl",
+		WorkflowUrl:         "s3://funnel/pipeline/hello_world.cwl#main",
 		WorkflowParams:      &params,
 	}
 
-	r := NewToilRunner(config.ToilConfig{Image: "quay.io/calypr/turbine-toil:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
+	s3 := toilS3()
+	s3.OutputBucket = ""
+	r := NewToilRunner(config.ToilConfig{Image: "quay.io/calypr/turbine-toil:local"}, config.TesConfig{Endpoint: ts.URL}, s3)
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -72,11 +74,8 @@ func TestToilRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 		t.Errorf("env TES_ENDPOINT = %v, want %q", env["TES_ENDPOINT"], ts.URL)
 	}
 	wantCWL := ToilPipelinePath + "/hello_world.cwl"
-	if env["WORKFLOW_URL"] != wantCWL {
-		t.Errorf("env WORKFLOW_URL = %v, want %q", env["WORKFLOW_URL"], wantCWL)
-	}
-	if env["TOIL_JOB_STORE"] != ToilJobStorePath {
-		t.Errorf("env TOIL_JOB_STORE = %v, want %q", env["TOIL_JOB_STORE"], ToilJobStorePath)
+	if env["WORKFLOW_URL"] != wantCWL+"#main" {
+		t.Errorf("env WORKFLOW_URL = %v, want %s#main", env["WORKFLOW_URL"], wantCWL)
 	}
 	if env["TOIL_OUT"] != ToilOutPath {
 		t.Errorf("env TOIL_OUT = %v, want %q", env["TOIL_OUT"], ToilOutPath)
@@ -87,12 +86,8 @@ func TestToilRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 	if env["TOIL_INPUTS_PATH"] != ToilInputsPath {
 		t.Errorf("env TOIL_INPUTS_PATH = %v, want %q", env["TOIL_INPUTS_PATH"], ToilInputsPath)
 	}
-	// The job store is a local file job store (subdir of scratch). No AWS_*
-	// reachability vars are set when S3 credentials are absent.
-	for _, k := range []string{"AWS_ENDPOINT_URL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} {
-		if _, ok := env[k]; ok {
-			t.Errorf("env should not contain %s", k)
-		}
+	if store, _ := env["TOIL_JOB_STORE"].(string); !strings.HasPrefix(store, "aws:us-east-1:turbine-") {
+		t.Errorf("TOIL_JOB_STORE = %v, want an S3 job store even without an output bucket", env["TOIL_JOB_STORE"])
 	}
 	// Params are present as the TOIL_INPUTS JSON (the entrypoint writes it to a
 	// job file and passes it to toil-cwl-runner).
@@ -127,8 +122,7 @@ func TestToilRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 		t.Errorf("no outputs expected when S3.OutputBucket is empty, got %v", (*last)["outputs"])
 	}
 
-	// The scratch volume (cwd + TMPDIR + job file + the local job store under it)
-	// is declared as the single writable volume.
+	// Both scratch and unpublished outputs must be writable.
 	vols, ok := (*last)["volumes"].([]any)
 	if !ok {
 		t.Fatalf("expected volumes to be an array, got %v", (*last)["volumes"])
@@ -139,8 +133,8 @@ func TestToilRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 			seen[s] = true
 		}
 	}
-	if !seen[ToilScratchPath] {
-		t.Errorf("volumes = %v, should include %q", vols, ToilScratchPath)
+	if !seen[ToilScratchPath] || !seen[ToilOutPath] {
+		t.Errorf("volumes = %v, want %q and %q", vols, ToilScratchPath, ToilOutPath)
 	}
 }
 
@@ -148,7 +142,7 @@ func TestToilRunTaskDeclaresS3OutputDir(t *testing.T) {
 	ts, last := captureTask()
 	defer ts.Close()
 
-	tagged := map[string]string{RunIDTag: "run-42"}
+	tagged := map[string]string{RunIDTag: "run-42", DispatchTokenTag: "dispatch-42"}
 	req := wes.RunRequest{
 		WorkflowType:        "CWL",
 		WorkflowTypeVersion: "v1.0",
@@ -182,11 +176,11 @@ func TestToilRunTaskDeclaresS3OutputDir(t *testing.T) {
 	// With S3 configured, the job store is an `aws:` store (Toil 9's S3-only
 	// AWSJobStore) so the manager and every nested worker resume the same store
 	// in object storage (no shared filesystem). The bucket Toil derives is
-	// "<name>--toil"; the run id becomes the name. AWS_* env points the store at
+	// "<name>--toil"; the dispatch token determines the name. AWS_* env points the store at
 	// the object store endpoint.
 	env := toilEnv(t, last)
-	if env["TOIL_JOB_STORE"] != "aws:us-east-1:run-42" {
-		t.Errorf("env TOIL_JOB_STORE = %v, want aws:us-east-1:run-42", env["TOIL_JOB_STORE"])
+	if want := "aws:us-east-1:" + toilJobStoreName("dispatch-42"); env["TOIL_JOB_STORE"] != want {
+		t.Errorf("env TOIL_JOB_STORE = %v, want %s", env["TOIL_JOB_STORE"], want)
 	}
 	if env["AWS_ACCESS_KEY_ID"] != "s2user" || env["AWS_SECRET_ACCESS_KEY"] != "s2pass" {
 		t.Errorf("AWS credentials env = %v/%v, want s2user/s2pass", env["AWS_ACCESS_KEY_ID"], env["AWS_SECRET_ACCESS_KEY"])
@@ -210,7 +204,7 @@ func TestToilRunTaskLocalWorkflowNoInput(t *testing.T) {
 		WorkflowUrl:         "/data/hello_world.cwl",
 	}
 
-	r := NewToilRunner(config.ToilConfig{Image: "quay.io/calypr/turbine-toil:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
+	r := NewToilRunner(config.ToilConfig{Image: "quay.io/calypr/turbine-toil:local"}, config.TesConfig{Endpoint: ts.URL}, toilS3())
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -266,7 +260,7 @@ func TestToilStatusMapsTESState(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	r := NewToilRunner(config.ToilConfig{Image: "quay.io/calypr/turbine-toil:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
+	r := NewToilRunner(config.ToilConfig{Image: "quay.io/calypr/turbine-toil:local"}, config.TesConfig{Endpoint: ts.URL}, toilS3())
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -286,7 +280,7 @@ func TestToilLogsManagerOnlyEmptyTasks(t *testing.T) {
 	ts := fakeTESWithLogs("COMPLETE", "task-42", "run-1")
 	defer ts.Close()
 
-	r := NewToilRunner(config.ToilConfig{Image: "quay.io/calypr/turbine-toil:local"}, config.TesConfig{Endpoint: ts.URL}, config.S3Config{})
+	r := NewToilRunner(config.ToilConfig{Image: "quay.io/calypr/turbine-toil:local"}, config.TesConfig{Endpoint: ts.URL}, toilS3())
 	if err := r.Setup(); err != nil {
 		t.Fatalf("Setup: %v", err)
 	}
@@ -309,24 +303,22 @@ func TestToilLogsManagerOnlyEmptyTasks(t *testing.T) {
 	_ = tasks
 }
 
-func TestToilJobStoreName(t *testing.T) {
-	cases := map[string]string{
-		"run-42":  "run-42",       // already a valid name
-		"Run_42":  "run-42",       // upper + underscore sanitized
-		"run/42":  "run-42",       // slash sanitized
-		"":        "turbine-toil", // empty -> fallback
-		"ab":      "turbine-toil", // too short -> fallback
-		"-run-1-": "run-1",        // trimmed hyphens
+func TestToilJobStoreFollowsDispatchClaim(t *testing.T) {
+	r := NewToilRunner(config.ToilConfig{}, config.TesConfig{}, toilS3())
+	storeFor := func(token string) string {
+		tags := map[string]string{RunIDTag: "run-1", DispatchTokenTag: token}
+		task := r.buildTask(wes.RunRequest{Tags: &tags})
+		return task.Executors[0].Env["TOIL_JOB_STORE"]
 	}
-	for in, want := range cases {
-		if got := toilJobStoreName(in); got != want {
-			t.Errorf("toilJobStoreName(%q) = %q, want %q", in, got, want)
-		}
+	first := storeFor("dispatch-a")
+	if retry := storeFor("dispatch-a"); retry != first {
+		t.Errorf("same dispatch yielded different stores: %q and %q", first, retry)
 	}
-	// long id is truncated to <=56 and stays hyphen-free at the edges
-	long := strings.Repeat("a", 80)
-	if got := toilJobStoreName(long); len(got) > 56 || strings.HasPrefix(got, "-") || strings.HasSuffix(got, "-") {
-		t.Errorf("toilJobStoreName(long) = %q (len %d), want <=56 and no edge hyphens", got, len(got))
+	if second := storeFor("dispatch-b"); second == first {
+		t.Errorf("independent dispatches for run-1 shared store %q", first)
+	}
+	if first, second := storeFor(""), storeFor(""); first == second {
+		t.Errorf("standalone submissions shared store %q", first)
 	}
 }
 
@@ -360,7 +352,7 @@ func (tr toilDeadlineTransport) RoundTrip(req *http.Request) (*http.Response, er
 }
 
 func TestToilSubmitSetsRequestDeadline(t *testing.T) {
-	r := NewToilRunner(config.ToilConfig{Image: "toil:local"}, config.TesConfig{Endpoint: "http://tes.invalid"}, config.S3Config{})
+	r := NewToilRunner(config.ToilConfig{Image: "toil:local"}, config.TesConfig{Endpoint: "http://tes.invalid"}, toilS3())
 	r.tes.HTTPClient = &http.Client{Transport: toilDeadlineTransport{t: t}}
 	if id, err := r.RunTask(wes.RunRequest{WorkflowUrl: "pipeline.cwl"}); err != nil || id != "task-42" {
 		t.Fatalf("RunTask = (%q, %v), want (task-42, nil)", id, err)
@@ -371,11 +363,11 @@ func TestToilJobStoreUsesDefaultAWSEndpoint(t *testing.T) {
 	s3 := toilS3()
 	s3.Endpoint = ""
 	r := NewToilRunner(config.ToilConfig{Image: "toil:local"}, config.TesConfig{Endpoint: "http://tes.invalid"}, s3)
-	tags := map[string]string{RunIDTag: "run-42"}
+	tags := map[string]string{RunIDTag: "run-42", DispatchTokenTag: "dispatch-42"}
 	task := r.buildTask(wes.RunRequest{WorkflowUrl: "s3://funnel/pipeline.cwl", Tags: &tags})
 	env := task.Executors[0].Env
-	if got := env["TOIL_JOB_STORE"]; got != "aws:us-east-1:run-42" {
-		t.Errorf("TOIL_JOB_STORE = %q, want aws:us-east-1:run-42", got)
+	if got, want := env["TOIL_JOB_STORE"], "aws:us-east-1:"+toilJobStoreName("dispatch-42"); got != want {
+		t.Errorf("TOIL_JOB_STORE = %q, want %q", got, want)
 	}
 	if value, exists := env["AWS_ENDPOINT_URL"]; exists {
 		t.Errorf("AWS_ENDPOINT_URL = %q, want unset", value)

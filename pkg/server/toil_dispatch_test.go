@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -42,10 +43,13 @@ func TestToilRecoversAcceptedTESSubmission(t *testing.T) {
 	}))
 	defer backend.Close()
 	server, db := newTestServer()
-	server.SetupRunners(config.Config{
+	if err := server.SetupRunners(config.Config{
 		Engines: map[string]config.EngineConfig{"toil": {Toil: &config.ToilConfig{Image: "toil:local"}}},
 		Tes:     config.TesConfig{Endpoint: backend.URL},
-	})
+		S3:      config.S3Config{AccessKey: "fixture-key", SecretKey: "fixture-secret"},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	id, err := db.AddRun(wes.RunRequest{WorkflowUrl: "wf.cwl"}, "toil")
 	if err != nil {
 		t.Fatal(err)
@@ -63,5 +67,20 @@ func TestToilRecoversAcceptedTESSubmission(t *testing.T) {
 	}
 	if accepted.Load() != 1 || lookups.Load() == 0 || rec.BackendID != "tes-toil-1" || rec.State != wes.COMPLETE {
 		t.Fatalf("accepted=%d lookups=%d backendID=%q state=%s, want one accepted submission recovered as COMPLETE", accepted.Load(), lookups.Load(), rec.BackendID, rec.State)
+	}
+}
+
+func TestToilRegistrationRequiresSharedS3JobStore(t *testing.T) {
+	server, _ := newTestServer()
+	cfg := config.Config{
+		Engines: map[string]config.EngineConfig{"toil": {Toil: &config.ToilConfig{Image: "toil:local"}}},
+		Tes:     config.TesConfig{Endpoint: "http://tes.invalid"},
+	}
+	err := server.SetupRunners(cfg)
+	if err == nil || !strings.Contains(err.Error(), "s3.access_key and s3.secret_key") {
+		t.Fatalf("SetupRunners = %v, want missing S3 credential error", err)
+	}
+	if _, registered := server.engines["toil"]; registered {
+		t.Fatal("Toil registered without a shared job store")
 	}
 }

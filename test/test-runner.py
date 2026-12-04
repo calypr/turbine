@@ -74,7 +74,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, ClassVar, Dict, List, Optional, Tuple
 from urllib import request
-from urllib.parse import urlparse
+from urllib.parse import urldefrag, urlparse
 import platform
 import tarfile
 import tempfile
@@ -444,7 +444,7 @@ def load_test_config(path: Path) -> TestConfig:
         if not isinstance(dest, str) or not dest.strip():
             fail(f"{where}.dest", "required non-empty string")
         staging.append((_resolve_staging_file(file_val, path.parent, path), dest))
-    if workflow not in {dest for _local, dest in staging}:
+    if urldefrag(workflow).url not in {dest for _local, dest in staging}:
         fail("workflow", f"{workflow!r} must match one of the staging dests")
 
     inputs = data.get("inputs") or {}

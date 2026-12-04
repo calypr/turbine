@@ -31,24 +31,15 @@ udocker in the TES worker. The worker uses its scratch volume to store image
 layers and needs network access to the image registry. The outer TES container
 provides isolation, and the worker runs with standard Docker permissions.
 
-> **`task_logs` are empty by design.** The `toil-batch-system-tes` plugin does
-> not tag its nested tasks with Turbine's `turbine.run_id` tag (verified in the
-> plugin source), so Turbine cannot enumerate the run's per-step tasks — only the
-> top-level `run_log` (the manager task) is populated. This matches the Sprocket
-> runner's behavior (see `DEVELOP.md` → "Workflow log capture").
->
-> **The job store lives in object storage (`aws:`).** Turbine's goal is that
-> runners work through object storage, not shared filesystem mounts, so the
-> runner points Toil at an **`aws:` (S3) job store** (Toil 9's S3-only
-> `AWSJobStore`, reached via `AWS_ENDPOINT_URL` at the S2/MinIO endpoint). Each
-> nested worker calls `Toil.resumeJobStore(<locator>)`, so the store must be
-> visible to every worker container — object storage is what makes that work
-> without a shared mount. This requires **Toil 9**: Toil 7's `AWSJobStore` binds
-> an AWS SDB domain (`boto3_session.client("sdb", ...)`) that S2/MinIO do not
-> implement, so a Toil 7 S3 store cannot be created against them. When S3 is
-> *not* configured the runner falls back to a local file job store (a subdir of
-> the scratch volume), which only works for single-process CWL (no nested
-> workers).
+The TES plugin leaves nested tasks untagged. Turbine reports the manager's
+`run_log` and returns an empty `task_logs` list.
+[Workflow log capture](../../docs/development.md#workflow-log-capture)
+
+Configure `s3.access_key` and `s3.secret_key` before enabling Toil. The
+manager and workers share a Toil S3 job store. The credentials need permission
+to create and manage its bucket. Set `s3.runner_endpoint` to the S3-compatible
+endpoint the containers can reach, or omit both S3 endpoints to use AWS.
+[Example Turbine configuration](../../configs/turbine.example.yaml)
 
 ## Build
 
@@ -66,18 +57,24 @@ make runner-toil
 > build time). The `--build-arg TOIL_IMAGE` is set to the image tag, and the
 > build must tag the image with that same name so Funnel can run the workers
 > from a local image. The `make runner-toil` target does this.
->
-> **Python 3.12.** Toil + the CWL runner are incompatible with Python 3.13
-> (see `tes_examples/toil/README.md`), so the base is pinned to `python:3.12`.
 
 ## Run
+
+To launch the image directly with Docker Desktop and local S3-compatible
+storage, export `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in your shell.
+On Linux, use TES and S3 addresses reachable from the runner container. Choose a
+fresh job-store name for each run.
 
 ```bash
 docker run --rm \
   -v /path/to/pipeline:/turbine/pipeline:ro \
   -v /path/to/scratch:/turbine/scratch:rw \
   -v /path/to/out:/turbine/outputs:rw \
-  -e TES_ENDPOINT="http://127.0.0.1:8000" \
+  -e TES_ENDPOINT="http://host.docker.internal:8000" \
+  -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY \
+  -e AWS_DEFAULT_REGION=us-east-1 \
+  -e AWS_ENDPOINT_URL="http://host.docker.internal:9000" \
+  -e TOIL_JOB_STORE="aws:us-east-1:example-cwl-run-a1b2c3" \
   -e WORKFLOW_URL="/turbine/pipeline/hello_world.cwl" \
   -e TOIL_INPUTS='{"message": "Hello World"}' \
   quay.io/calypr/turbine-toil:local
@@ -88,25 +85,20 @@ docker run --rm \
 | Variable             | Required | Default                | Description |
 | -------------------- | -------- | ---------------------- | ----------- |
 | `TES_ENDPOINT`       | **yes**  | —                      | TES/Funnel base URL, no trailing slash. Passed to Toil as `--tesEndpoint`. |
-| `WORKFLOW_URL`       | **yes**  | —                      | Local path or HTTP(S) URL of the CWL. Funnel stages an `s3://` workflow at a local path. |
-| `TOIL_JOB_STORE`     | no       | `$TOIL_WORKDIR/jobstore` | The Toil job store locator. Turbine sets this to an `aws:<region>:<name>` object-storage store when S3 is configured (and also sets the `AWS_*` vars below); the default local path is only used as a no-S3 fallback for single-process CWL. |
+| `WORKFLOW_URL`       | **yes**  | —                      | Local path or HTTP(S) URL of the CWL. Funnel stages an `s3://` workflow at a local path. Use a fragment such as `#main` to select a packed CWL entrypoint. |
+| `TOIL_JOB_STORE`     | no       | `$TOIL_WORKDIR/jobstore` | The Toil job store locator. Turbine sets this to an `aws:<region>:<name>` locator. Use a local path only if all TES containers share that filesystem. |
 | `TOIL_OUT`           | no       | `/turbine/outputs`     | Toil `--outdir`. |
 | `TOIL_WORKDIR`       | no       | `/turbine/scratch`     | rw scratch dir for cwd + TMPDIR + the job file. |
 | `TOIL_INPUTS`        | no       | —                      | CWL job inputs as a JSON string; written to `TOIL_INPUTS_PATH` and passed as the job file. |
 | `TOIL_INPUTS_PATH`   | no       | `$TOIL_WORKDIR/inputs.yaml` | Where `TOIL_INPUTS` is written. |
 | `TOIL_CLEAN`         | no       | `onSuccess`            | Toil `--clean` mode. |
 | `TES_USER` / `TES_PASSWORD` | no | —          | Basic auth for the TES endpoint (optional; local Funnel needs none). |
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_DEFAULT_REGION` / `AWS_ENDPOINT_URL` | no | — | Set by Turbine when S3 is configured, so the `aws:` job store can authenticate. Turbine sets `AWS_ENDPOINT_URL` for a custom S3 endpoint and leaves it unset for AWS. The image's `sitecustomize.py` copies every `AWS_*` var from the manager into each nested worker's env, so workers can resume the same store. |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_DEFAULT_REGION` / `AWS_ENDPOINT_URL` | no | — | Credentials and region for the S3 job store. Turbine sets `AWS_ENDPOINT_URL` for a custom S3 endpoint and leaves it unset for AWS. The image's `sitecustomize.py` copies every `AWS_*` var from the manager into each nested worker's env, so workers can resume the same store. |
 | `DEBUG`              | no       | `0`                    | `1` for verbose Toil logging. |
 
-When S3 is configured the runner emits an `aws:<region>:<name>` job store (name
-derived from the run id; Toil derives the bucket as `<name>--toil`) plus the
-`AWS_*` vars above, and the manager and every nested worker share that store
-over object storage. Without S3 config the runner falls back to a local file
-store under the scratch volume, which cannot be seen by nested workers and so
-only supports single-process CWL. The run's *output* destination (the `s3://`
-`outputs` declaration Funnel uploads after the run) is handled by Funnel with
-its own S3 config, independent of the job store.
+Turbine derives the store name from the persisted dispatch token, and Toil adds
+`--toil` to form the bucket name. Funnel publishes the workflow outputs using
+its own S3 configuration when a TES output destination is declared.
 
 ## Local integration test
 
@@ -134,15 +126,14 @@ the Toil runner, it emits a task shaped like the following. The
 
 ```json
 {
-  "id": "turbine-run-0001",
   "executors": [
     {
       "image": "quay.io/calypr/turbine-toil:local",
       "command": ["/usr/local/bin/turbine-toil-entrypoint"],
       "env": {
         "TES_ENDPOINT": "http://funnel:8000",
-        "WORKFLOW_URL": "/turbine/pipeline/hello_world.cwl",
-        "TOIL_JOB_STORE": "aws:us-east-1:turbine-run-0001",
+        "WORKFLOW_URL": "/turbine/pipeline/hello_world.cwl#main",
+        "TOIL_JOB_STORE": "aws:us-east-1:turbine-0123456789abcdef0123456789abcdef0123456789abcdef",
         "AWS_ACCESS_KEY_ID": "s2user",
         "AWS_SECRET_ACCESS_KEY": "s2pass",
         "AWS_DEFAULT_REGION": "us-east-1",
@@ -166,19 +157,7 @@ the Toil runner, it emits a task shaped like the following. The
 }
 ```
 
-Notes for the bridge author:
-
-- `TOIL_JOB_STORE` is an **`aws:<region>:<name>` object-storage locator** when S3
-  is configured (Turbine derives `<name>` from the run id; Toil derives the
-  bucket as `<name>--toil`). The manager creates it and every nested worker
-  resumes the same store over S3, so no shared filesystem is needed. The
-  `AWS_*` vars above point boto3 at the S3-compatible endpoint; the image's
-  `sitecustomize.py` forwards them from the manager to each worker (Toil does
-  not forward arbitrary manager env on its own). Only when S3 is *not*
-  configured does the runner fall back to a local file store, which supports
-  single-process CWL only.
-- `TOIL_INPUTS` carries the CWL job inputs (the WES `workflow_params`) as a
-  **JSON object** (a plain dictionary keyed by input name — the cwltool job-file
-  shape for a CommandLineTool, matching `tes_examples/toil/example-job.yaml`).
-  cwltool rejects a JSON *array* here. The entrypoint writes it to `TOIL_INPUTS_PATH`
-  and passes it as `toil-cwl-runner`'s job file.
+When the workflow URL has a fragment such as `#main`, the TES input URL and
+path identify the file. `WORKFLOW_URL` carries the fragment so Toil can select
+the entrypoint. `TOIL_INPUTS` carries WES `workflow_params` as a JSON object
+keyed by CWL input name.

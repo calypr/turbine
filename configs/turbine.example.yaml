@@ -10,8 +10,8 @@ tes:
 # resolve s3:// workflow URLs and inputs. `endpoint` is the host address
 # Turbine uses to upload generated inputs; `runner_endpoint` is the container
 # view used by the runner (often host.docker.internal). `region` defaults to
-# us-east-1 when empty. Leave access_key empty to disable S3 injection
-# entirely (local/relative URLs still work).
+# us-east-1 when empty. Toil requires both access_key and secret_key for its
+# shared S3 job store, including when the workflow URL is HTTP(S).
 #
 # NOTE: the Sprocket runner REQUIRES an S3 output destination to be configured
 # (access_key + output_bucket + a run id). It renders the sprocket.toml (which
@@ -48,9 +48,7 @@ engines:
   sprocket:
     sprocket:
       image: quay.io/calypr/turbine-sprocket:local
-  # toil: CWL workflows run through `toil-cwl-runner --batchSystem tes`. Like
-  # Nextflow/Sprocket it only needs the runner image; the TES endpoint comes
-  # from the global `tes:` block above.
+  # Toil runs CWL using the shared tes and s3 settings above.
   # toil:
   #   toil:
   #     image: quay.io/calypr/turbine-toil:local

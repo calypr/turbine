@@ -102,7 +102,9 @@ var Cmd = &cobra.Command{
 		// Fiber's adaptor preserves the generated request/response semantics while
 		// keeping Fiber as the process's HTTP server.
 		wesSrv := wes.NewWESServer(db)
-		wesSrv.SetupRunners(cfg)
+		if err := wesSrv.SetupRunners(cfg); err != nil {
+			fatal("failed to configure runners", "err", err)
+		}
 		wesSrv.StartWatcher()
 
 		handler := generated_wes.NewStrictHandler(wesSrv, nil)

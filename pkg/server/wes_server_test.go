@@ -295,7 +295,9 @@ func TestServiceInfoReflectsConfiguredEngines(t *testing.T) {
 	}
 
 	server, _ := newTestServer()
-	server.SetupRunners(cfg)
+	if err := server.SetupRunners(cfg); err != nil {
+		t.Fatal(err)
+	}
 
 	handler := generated_wes.HandlerWithOptions(
 		generated_wes.NewStrictHandler(server, nil),
@@ -358,7 +360,9 @@ func TestDispatchPollsRunnerToComplete(t *testing.T) {
 	}
 
 	server, db := newTestServer()
-	server.SetupRunners(cfg)
+	if err := server.SetupRunners(cfg); err != nil {
+		t.Fatal(err)
+	}
 	// Shrink the poll interval so the test is fast.
 	server.SetPoll(PollOptions{Initial: time.Millisecond, Max: 10 * time.Millisecond})
 	server.StartWatcher()

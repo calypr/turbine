@@ -12,8 +12,7 @@
 # Two constraints shape this image (see pkg/runner/toil.go and the Toil
 # `toil-batch-system-tes` plugin source):
 #
-#   - Toil 7 + the CWL runner are INCOMPATIBLE with Python 3.13 (see
-#     tes_examples/toil/README.md), so the base is pinned to python:3.12.
+#   - The image uses Python 3.12 for Toil and the CWL runner.
 #   - Each nested TES worker runs `applianceSelf()`, i.e. the image named by
 #     TOIL_APPLIANCE_SELF. We set that to this image's own name so Funnel can
 #     run the workers from a local image. Because the worker image name is
@@ -97,7 +96,7 @@ COPY entrypoint.sh /usr/local/bin/turbine-toil-entrypoint
 # public registry (which 401s for an unpublished local image). See the file.
 COPY sitecustomize.py /usr/local/lib/python3.12/site-packages/sitecustomize.py
 RUN chmod +x /usr/local/bin/turbine-toil-entrypoint \
-    && mkdir -p /turbine/pipeline /turbine/outputs /turbine/jobstore /turbine/scratch \
+    && mkdir -p /turbine/pipeline /turbine/outputs /turbine/scratch \
     && chmod -R a+rwX /turbine
 
 # Writable scratch dir (cwd, TMPDIR, the rendered CWL job file). Funnel runs
