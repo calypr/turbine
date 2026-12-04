@@ -34,6 +34,7 @@ Turbine currently has working runners for:
 
 Snakemake, Cromwell, and Galaxy are planned but do not execute workflows yet.
 
+- [Quickstart — run your first Nextflow workflow](docs/quickstart.md)
 - [Use the CLI](docs/cli.md)
 - [Configure Turbine](docs/configuration.md)
 - [Run the local workflow tests](docs/local-runner-tests.md)

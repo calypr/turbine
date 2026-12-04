@@ -254,6 +254,17 @@ Go lint covers unchecked errors, ineffective assignments, unused code,
 excluded from lint. The unit tests, Postgres integration tests, and workflow
 runner conformance run alongside these checks.
 
+### Merging into main
+
+Merge through a pull request after `quality`, `vulnerabilities`, `test`, and
+`conformance` pass on the latest commit. Check the PR's **Checks** tab or
+run `gh pr checks --watch` from its branch.
+
+Until the GitHub plan supports branch protection for this private repository,
+maintainers check these results before merging. When available, protect `main`
+with required pull requests and those four required status checks.
+[GitHub branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+
 ### Postgres tests
 
 `pkg/storage/postgres/store_test.go` is a **real-server** integration suite: it skips unless

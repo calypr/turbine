@@ -4,30 +4,11 @@ The harness starts Turbine, Funnel, and S2. It stages a workflow in S3,
 submits it through WES, waits for it to finish, and checks its outputs.
 Funnel runs natively and starts task containers with Docker.
 
-## Set up the stack
+Use the [Quickstart](quickstart.md) to set up the local stack and run the
+Nextflow checksum test. Nextflow needs S2 v0.33.0 or newer for S3 directory
+markers. [Upstream fix](https://github.com/mojatter/s2/pull/531)
 
-Install Go 1.26 or newer, Python 3, Make, Git, and curl. Start Docker, then
-run these commands from the repository root.
-
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python3 -m pip install -r test/requirements.txt
-make build
-python3 test/test-runner.py s2 ensure
-python3 test/test-runner.py funnel ensure
-```
-
-The first `ensure` calls prepare the local service binaries. Later runs reuse
-them. Nextflow needs S2 v0.33.0 or newer for S3 directory markers.
-[Upstream fix](https://github.com/mojatter/s2/pull/531)
-
-## Run a smoke test
-
-```bash
-make runner-nextflow
-make runner-nextflow-local
-```
+## Run other test cases
 
 For Sprocket and WDL, build its runner image and select its test case.
 
