@@ -31,6 +31,7 @@ Turbine currently has working runners for:
 
 - **Nextflow**
 - **Sprocket** (WDL 1.3)
+- [**Toil** (CWL 1.0 and 1.2)](runner_images/toil/README.md)
 
 Snakemake, Cromwell, and Galaxy are planned but do not execute workflows yet.
 

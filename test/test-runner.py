@@ -7,9 +7,8 @@ Subcommand CLI (the subcommand is required):
           then for each per-test config run `staging` uploads, submit a WES
           run, poll to a terminal state, and verify the expected outputs
           exist under the run's output dir. Auto-discovers every
-          `test/*/test_config.yaml`; an optional positional (test name or a
-          path to a test_config.yaml) runs just one. Tearing down happens
-          afterwards unless --keep is set.
+          `test/*/test_config.yaml`. Supply test names or config paths to run
+          selected cases. Services stop afterwards unless --keep is set.
   submit  Run one test config (same `staging`/submit/poll/verify pipeline)
           against already-running services. Takes a required test name or a
           path to a test_config.yaml.
@@ -74,7 +73,7 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, ClassVar, Dict, List, Optional, Tuple
 from urllib import request
-from urllib.parse import urlparse
+from urllib.parse import urldefrag, urlparse
 import platform
 import tarfile
 import tempfile
@@ -155,7 +154,7 @@ DEFAULTS: Dict[str, Any] = {
     "workdir": str(DEFAULT_WORKDIR),
     "s2_workdir": os.environ.get("S2_WORKDIR", str(REPO_ROOT / ".s2")),
     "s2_repo": os.environ.get("S2_REPO", "https://github.com/mojatter/s2"),
-    "s2_commit": os.environ.get("S2_COMMIT", "v0.33.0"),
+    "s2_commit": os.environ.get("S2_COMMIT", "v0.39.0"),
     "s2_src": os.environ.get("S2_SRC", ""),
     "s2_build": os.environ.get("S2_BUILD", ""),
     "s2_console": os.environ.get("S2_CONSOLE", "0") == "1",
@@ -200,7 +199,8 @@ DEFAULTS: Dict[str, Any] = {
 
 RUNNER_IMAGES = {
     "nextflow": "quay.io/calypr/turbine-nextflow:local",
-    "sprocket": "quay.io/calypr/turbine-sprocket:local"
+    "sprocket": "quay.io/calypr/turbine-sprocket:local",
+    "toil": os.environ.get("TURBINE_TOIL_RUNNER_IMAGE", "quay.io/calypr/turbine-toil:local"),
 }
 
 # The runner container reaches the host's S2/Funnel via an address that depends
@@ -443,7 +443,7 @@ def load_test_config(path: Path) -> TestConfig:
         if not isinstance(dest, str) or not dest.strip():
             fail(f"{where}.dest", "required non-empty string")
         staging.append((_resolve_staging_file(file_val, path.parent, path), dest))
-    if workflow not in {dest for _local, dest in staging}:
+    if urldefrag(workflow).url not in {dest for _local, dest in staging}:
         fail("workflow", f"{workflow!r} must match one of the staging dests")
 
     inputs = data.get("inputs") or {}
@@ -492,14 +492,13 @@ def discover_test_configs() -> List[TestConfig]:
     return sorted(configs, key=lambda tc: tc.name)
 
 
-def resolve_test_configs(args: argparse.Namespace) -> List[TestConfig]:
-    """Resolve the test config(s) for `test`/`submit` from args.test_name.
+def resolve_test_configs(name: Optional[str] = None) -> List[TestConfig]:
+    """Resolve the test configs for a fixture name, path, or the full suite.
 
     Without a name, all valid discovered configs (skipping any that fail to
     load); with a name, either the directory name or a path to a
     test_config.yaml. Raises listing failed configs when none could load.
     """
-    name = getattr(args, "test_name", None)
     if not name:
         configs, errors = load_test_configs(discover_test_config_paths())
         if errors:
@@ -597,8 +596,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
     p_test = sub.add_parser("test", help="Run the full end-to-end test (start services, run each test config, teardown).")
-    p_test.add_argument("test_name", nargs="?", default=None,
-                        help="Test name (directory under test/) or a path to a test_config.yaml. Omit to run every discovered config.")
+    p_test.add_argument("test_names", nargs="*", metavar="TEST",
+                        help="Test names or paths to test_config.yaml files. Omit to run every discovered config.")
     p_test.add_argument("--keep", action="store_true", default=None, help="Leave the services running after the test completes.")
     p_launch = sub.add_parser("launch", help="Start S2, Funnel, and Turbine detached and exit.")
     p_launch.add_argument("target", nargs="?", choices=("all", "s2"), default="all")
@@ -654,6 +653,7 @@ def parse_args() -> argparse.Namespace:
     values["action"] = action
     values["target"] = target
     values["test_name"] = test_name
+    values["test_names"] = getattr(args, "test_names", [])
     values["list"] = list_only
     values["config"] = config
 
@@ -1911,7 +1911,7 @@ def preflight_engine_image(args: argparse.Namespace, engine: str) -> None:
 def cmd_submit(args: argparse.Namespace) -> int:
     """Run one test config against already-running services (no start/teardown)."""
     try:
-        (tc,) = resolve_test_configs(args)
+        (tc,) = resolve_test_configs(args.test_name)
     except Exception as exc:
         err(str(exc))
         return 1
@@ -1927,7 +1927,8 @@ def cmd_submit(args: argparse.Namespace) -> int:
 
 def cmd_test(args: argparse.Namespace) -> int:
     try:
-        configs = resolve_test_configs(args)
+        names = args.test_names or [None]
+        configs = [tc for name in names for tc in resolve_test_configs(name)]
     except Exception as exc:
         err(str(exc))
         return 1

@@ -19,7 +19,7 @@ flowchart LR
     subgraph Turbine["Turbine (WES server, :9080)"]
         API["Generated WES handlers<br/>(pkg/server/generated/wes)"]
         S["WESServer + Watcher<br/>(storage.Database store)"]
-        R["runner.Runner<br/>(nextflow + sprocket + 3 stubs)"]
+        R["runner.Runner<br/>(nextflow + sprocket + toil + 3 stubs)"]
     end
     subgraph Backend["Funnel (TES server, :8000)"]
         F["local compute driver<br/>(host docker CLI)"]
@@ -43,8 +43,8 @@ flowchart LR
 | `cmd/` | Cobra CLI. `root.go` registers subcommands + the persistent `--server` flag; `server/main.go` = `serve` (loads config, opens the `storage.Database`, builds the `WESServer`, starts the watcher, mounts the generated WES handler on Fiber v3 at `/ga4gh/wes/v1`, listens on `:9080`); `submit/main.go`, `list/main.go`, `engines/main.go`. |
 | `pkg/server/wes_server.go` | `WESServer` — the WES handler implementation (reads/writes run state through `storage.Database` + the runner `engines` map). Persists `INITIALIZING` (on submit) and `CANCELING` (on cancel). |
 | `pkg/server/watcher.go` | `Watcher` — the single background goroutine that submits unsubmitted runs (`runner.RunTask`) and polls their `Status` with per-run exponential backoff; finalizes `CANCELING → CANCELED`. |
-| `pkg/server/runner_setup.go` | `SetupRunners(cfg)` — registers one `runner.Runner` per configured engine, selecting the runner by which sub-config is set (priority `nextflow` > `galaxy` > `cromwell` > `sprocket` > `snakemake`). |
-| `pkg/runner/` | The `Runner` interface; `nextflow.go` and `sprocket.go` are the **working** engine runners; `galaxy.go` / `cromwell.go` / `snakemake.go` are stubs; `status.go` maps TES→WES states. |
+| `pkg/server/runner_setup.go` | `SetupRunners(cfg)` — registers one `runner.Runner` per configured engine, selecting the runner by which sub-config is set (priority `nextflow` > `galaxy` > `cromwell` > `sprocket` > `toil` > `snakemake`). |
+| `pkg/runner/` | The `Runner` interface; `nextflow.go`, `sprocket.go`, and `toil.go` are the working engine runners; `galaxy.go` / `cromwell.go` / `snakemake.go` are stubs; `status.go` maps TES→WES states. |
 | `pkg/storage/` | Database contract, run records, and memory and Postgres stores. `cmd/server` selects the backend and defaults to memory. |
 | `pkg/storage/postgres/generated/ent/` | **Generated** ent client (schemas in `pkg/storage/postgres/schema/`). Committed and tracked — do not hand-edit; regenerate with `make gen-ent`. |
 | `pkg/client/tes/` | GA4GH TES client the runners use to submit and inspect tasks in Funnel. |
@@ -53,7 +53,7 @@ flowchart LR
 | `api/wes/` | Pinned GA4GH WES schema submodule and oapi-codegen configs. |
 | `pkg/client/generated/wes/`, `pkg/server/generated/wes/` | Generated WES OpenAPI bindings. |
 | `pkg/client/wes/` | Constructs a WES client from a server base URL. |
-| `runner_images/` | Runner **images** (Dockerfile + entrypoint + README). `echo`, `nextflow`, and `sprocket` are complete; `snakemake`, `cromwell`, `galaxy` are README-only stubs. |
+| `runner_images/` | Runner **images** (Dockerfile + entrypoint + README). `echo`, `nextflow`, `sprocket`, and `toil` are complete; `snakemake`, `cromwell`, `galaxy` are README-only stubs. |
 | `test/` | The funnel/s2 test harness (see [§3](#3-setup-and-testing-with-the-funnels2-framework)). |
 
 ### The `Runner` interface
@@ -122,7 +122,7 @@ run's top-level log and `task_logs` holds one entry per workflow step. `ListTask
 serve the per-task entries.
 
 **Where the bytes come from.** Turbine does not capture logs itself. For
-TES-backed runners (Nextflow, Sprocket) the logs are read from the TES backend
+TES-backed runners (Nextflow, Sprocket, Toil) the logs are read from the TES backend
 (Funnel), which captures each executor's stdout/stderr, exit code, and timing
 in `task.logs[]` per the GA4GH TES spec. `pkg/runner/teslogs.go` (`tesLogsHelper`)
 is the shared implementation:
@@ -255,13 +255,13 @@ runner conformance run alongside these checks.
 
 ### Merging into main
 
-Merge through a pull request after `quality`, `vulnerabilities`, `test`, and
-`conformance` pass on the latest commit. Check the PR's **Checks** tab or
+Merge through a pull request after `quality`, `vulnerabilities`, `test`,
+`conformance`, and `toil-conformance` pass on the latest commit. Check the PR's **Checks** tab or
 run `gh pr checks --watch` from its branch.
 
 Until the GitHub plan supports branch protection for this private repository,
 maintainers check these results before merging. When available, protect `main`
-with required pull requests and those four required status checks.
+with required pull requests and those five required status checks.
 [GitHub branch protection](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
 
 ### Postgres tests

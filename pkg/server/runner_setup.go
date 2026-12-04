@@ -1,22 +1,17 @@
 package server
 
 import (
+	"fmt"
+	"maps"
+
 	"github.com/calypr/turbine/pkg/config"
 	"github.com/calypr/turbine/pkg/runner"
 )
 
-// SetupRunners registers one runner per engine declared in the config.
-//
-// Each configured engine is wrapped in a generic EngineRunner whose version is
-// taken from the engine's config (defaulting to "latest"). This is what the
-// WES service-info endpoint advertises as supported engines.
-func (s *WESServer) SetupRunners(cfg config.Config) {
-	// Stash the shared S3 config so WESServer.RunWorkflow can compute and
-	// persist each run's output directory (s3://<bucket>/<prefix>/runs/<id>/).
-	s.mu.Lock()
-	s.s3 = cfg.S3
-	s.mu.Unlock()
-
+// SetupRunners validates configured engines before advertising them in WES
+// service info. An invalid runner leaves the server configuration unchanged.
+func (s *WESServer) SetupRunners(cfg config.Config) error {
+	engines := make(map[string]runner.Runner, len(cfg.Engines))
 	for name, ec := range cfg.Engines {
 		var r runner.Runner
 
@@ -28,6 +23,8 @@ func (s *WESServer) SetupRunners(cfg config.Config) {
 			r = runner.NewCromwellRunner(*ec.Cromwell)
 		} else if ec.Sprocket != nil {
 			r = runner.NewSprocketRunner(*ec.Sprocket, cfg.Tes, cfg.S3)
+		} else if ec.Toil != nil {
+			r = runner.NewToilRunner(*ec.Toil, cfg.Tes, cfg.S3)
 		} else if ec.Snakemake != nil {
 			r = runner.NewSnakemakeRunner(*ec.Snakemake)
 		}
@@ -46,14 +43,22 @@ func (s *WESServer) SetupRunners(cfg config.Config) {
 				rr.VersionString = ec.Version
 			case *runner.SprocketRunner:
 				rr.VersionString = ec.Version
+			case *runner.ToilRunner:
+				rr.VersionString = ec.Version
 			case *runner.SnakemakeRunner:
 				rr.VersionString = ec.Version
 			}
 		}
 
-		s.mu.Lock()
-		s.engines[name] = r
-		s.mu.Unlock()
-		_ = r.Setup()
+		if err := r.Setup(); err != nil {
+			return fmt.Errorf("configure engine %q: %w", name, err)
+		}
+		engines[name] = r
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.s3 = cfg.S3
+	maps.Copy(s.engines, engines)
+	return nil
 }
