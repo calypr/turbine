@@ -1,6 +1,5 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := build
-OPENAPI ?= ga4gh/workflow-execution-service-schemas/openapi/workflow_execution_service.openapi.yaml
 OAPI_CODEGEN ?= go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.8.0
 REDOCLY_IMAGE ?= redocly/cli:latest
 YQ_IMAGE ?= mikefarah/yq:latest
@@ -9,7 +8,8 @@ OPENAPI_DIR ?= api/wes
 CODEGEN_CONFIG_DIR ?= api/wes/codegen
 
 # Path to the GA4GH schemas git submodule (the canonical OpenAPI source of truth).
-SCHEMAS_SUBMODULE ?= ga4gh/workflow-execution-service-schemas
+SCHEMAS_SUBMODULE ?= workflow-execution-service-schemas
+OPENAPI ?= $(SCHEMAS_SUBMODULE)/openapi/workflow_execution_service.openapi.yaml
 
 AUTO_INIT_SUBMODULE ?= 0
 GOCACHE ?= $(PWD)/.gocache

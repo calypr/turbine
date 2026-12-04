@@ -94,7 +94,7 @@ flowchart LR
 | `pkg/client/wes/` | Constructs a WES client from a server base URL. |
 | `runner_images/` | Runner **images** (Dockerfile + entrypoint + README). `echo`, `nextflow`, and `sprocket` are complete; `snakemake`, `cromwell`, `galaxy` are README-only stubs. |
 | `test/` | The funnel/s2 test harness (see [§3](#3-setup-and-testing-with-the-funnels2-framework)). |
-| `ga4gh/workflow-execution-service-schemas/` | GA4GH schemas git submodule — the OpenAPI spec source of truth for codegen. |
+| `workflow-execution-service-schemas/` | GA4GH schemas git submodule — the OpenAPI spec source of truth for codegen. |
 
 ### The `Runner` interface
 

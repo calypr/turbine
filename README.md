@@ -220,6 +220,9 @@ the runner tests and for regenerating the OpenAPI bindings.
 See [DEVELOP.md](DEVELOP.md) for architecture, runner contracts, configuration
 internals, the Funnel/S2 harness, code generation, and the roadmap.
 
+The `workflow-execution-service-schemas/` submodule pins the upstream WES
+OpenAPI source. [Pinned GA4GH revision](https://github.com/ga4gh/workflow-execution-service-schemas/tree/c3fb9fb7294311c7c08ac9d3fb143ab07ec67250)
+
 ## License
 
 Turbine is available under the [MIT License](LICENSE).

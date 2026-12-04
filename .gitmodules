@@ -1,5 +1,5 @@
-[submodule "ga4gh/workflow-execution-service-schemas"]
-	path = ga4gh/workflow-execution-service-schemas
+[submodule "workflow-execution-service-schemas"]
+	path = workflow-execution-service-schemas
 	url = https://github.com/ga4gh/workflow-execution-service-schemas.git
 [submodule "runner_images/tes_examples"]
 	path = runner_images/tes_examples
