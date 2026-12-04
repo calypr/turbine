@@ -9,8 +9,8 @@ import (
 	"os"
 	"strings"
 
-	generated_wes "github.com/calypr/turbine/apigen/client/wes"
-	"github.com/calypr/turbine/internal/wesclient"
+	generated_wes "github.com/calypr/turbine/pkg/client/generated/wes"
+	"github.com/calypr/turbine/pkg/client/wes"
 	"github.com/spf13/cobra"
 )
 
@@ -33,7 +33,7 @@ run_id + state), which is what a poller needs.`,
 
 		baseURL, _ := cmd.Flags().GetString("server")
 		statusOnly, _ := cmd.Flags().GetBool("status")
-		client, err := wesclient.NewClient(baseURL)
+		client, err := wes.NewClient(baseURL)
 		if err != nil {
 			return fmt.Errorf("create WES client: %w", err)
 		}

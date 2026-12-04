@@ -26,6 +26,6 @@ vendor/
 .DS_Store
 *.log
 
-# Note: generated apigen/**/wes.gen.go files are committed on purpose and
+# Note: generated WES client and server bindings files are committed on purpose and
 # must stay tracked — do not gitignore them.
 __pycache__

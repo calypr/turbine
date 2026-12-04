@@ -5,8 +5,8 @@ OAPI_CODEGEN ?= go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@
 REDOCLY_IMAGE ?= redocly/cli:latest
 YQ_IMAGE ?= mikefarah/yq:latest
 MKDOCS_IMAGE ?= squidfunk/mkdocs-material:latest
-OPENAPI_DIR ?= apigen/openapi
-CODEGEN_CONFIG_DIR ?= apigen/codegen
+OPENAPI_DIR ?= api/wes
+CODEGEN_CONFIG_DIR ?= api/wes/codegen
 
 # Path to the GA4GH schemas git submodule (the canonical OpenAPI source of truth).
 SCHEMAS_SUBMODULE ?= ga4gh/workflow-execution-service-schemas
@@ -31,24 +31,13 @@ CLIENT_OAPI_WES_CONFIG ?= $(CODEGEN_CONFIG_DIR)/client-oapi-wes.yaml
 init-schemas:
 	@git submodule update --init --recursive --depth 1 "$(SCHEMAS_SUBMODULE)"
 
-GIT_VERSION ?= $(shell git describe --tags --always --match 'v[0-9]*' --dirty='-dirty' 2>/dev/null || echo dev)
-GIT_COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-GIT_BRANCH  ?= $(shell git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
-BUILD_DATE  ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-GIT_UPSTREAM ?= $(shell git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null || echo unknown)
-LDFLAGS     := -X github.com/calypr/turbine/internal/version.Version=$(GIT_VERSION) \
-               -X github.com/calypr/turbine/internal/version.GitCommit=$(GIT_COMMIT) \
-               -X github.com/calypr/turbine/internal/version.GitBranch=$(GIT_BRANCH) \
-               -X github.com/calypr/turbine/internal/version.BuildDate=$(BUILD_DATE) \
-               -X github.com/calypr/turbine/internal/version.GitUpstream=$(GIT_UPSTREAM)
-
 .PHONY: build
 build:
-	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go build -ldflags "$(LDFLAGS)" -o turbine .
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go build -o turbine .
 
 .PHONY: install
 install:
-	@GOCACHE="$(GOCACHE)" go install -ldflags "$(LDFLAGS)" ./...
+	@GOCACHE="$(GOCACHE)" go install ./...
 
 .PHONY: gen
 gen:
@@ -76,7 +65,7 @@ gen:
 	  --user "$$(id -u):$$(id -g)" \
 	  -v "$(PWD):/local" \
 	  $(REDOCLY_IMAGE) bundle /local/$$spec --output /local/.tmp/wes.base.yaml --ext yaml; \
-	mkdir -p "$(OPENAPI_DIR)" apigen; \
+	mkdir -p "$(OPENAPI_DIR)"; \
 	cp .tmp/wes.base.yaml "$(OPENAPI_DIR)/openapi.yaml"; \
 	docker run --rm \
 	  --user "$$(id -u):$$(id -g)" \
@@ -89,34 +78,34 @@ gen:
 .PHONY: gen-server
 gen-server:
 	@set -euo pipefail; \
-	mkdir -p apigen/server/wes ; \
+	mkdir -p pkg/server/generated/wes ; \
 	echo "Generating standard-library strict server bindings for Fiber v3 with oapi-codegen..."; \
-	$(OAPI_CODEGEN) -config "$(OAPI_WES_FIBER_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > apigen/server/wes/wes.gen.go; \
-	echo "Generated Fiber v3-compatible strict server bindings into ./apigen/server/wes/wes.gen.go";
+	$(OAPI_CODEGEN) -config "$(OAPI_WES_FIBER_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > pkg/server/generated/wes/wes.gen.go; \
+	echo "Generated Fiber v3-compatible strict server bindings into ./pkg/server/generated/wes/wes.gen.go";
 
 .PHONY: gen-client
 gen-client:
 	@set -euo pipefail; \
-	mkdir -p apigen/client/wes ; \
+	mkdir -p pkg/client/generated/wes ; \
 	if [[ ! -f "$(CLIENT_OAPI_WES_CONFIG)" ]]; then \
 	  echo "ERROR: client oapi-codegen config '$(CLIENT_OAPI_WES_CONFIG)' not found."; \
 	  exit 1; \
 	fi; \
 	echo "Generating separate client bindings with oapi-codegen..."; \
-	$(OAPI_CODEGEN) -config "$(CLIENT_OAPI_WES_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > apigen/client/wes/wes.gen.go; \
-	echo "Generated WES client bindings into ./apigen/client/wes/wes.gen.go";
+	$(OAPI_CODEGEN) -config "$(CLIENT_OAPI_WES_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > pkg/client/generated/wes/wes.gen.go; \
+	echo "Generated WES client bindings into ./pkg/client/generated/wes/wes.gen.go";
 
 .PHONY: gen-ent gen-ent-check
 gen-ent:
 	@set -e; echo "Regenerating the ent client for the Postgres schema..."; \
-	go generate ./internal/storage/postgres; \
-	echo "Generated the ent client into ./internal/storage/postgres/internal/generated/ent (schema: internal/storage/postgres/schema)"; \
-	echo "Note: schema changes also need a goose migration in internal/storage/postgres/migrations - ent's auto-migration is not used.";
+	go generate ./pkg/storage/postgres; \
+	echo "Generated the ent client into ./pkg/storage/postgres/generated/ent (schema: pkg/storage/postgres/schema)"; \
+	echo "Note: schema changes also need a goose migration in pkg/storage/postgres/migrations - ent's auto-migration is not used.";
 
 gen-ent-check: gen-ent
 	@set -e; \
-	changed=$$(git diff --name-status -- go.mod go.sum internal/storage/postgres/internal/generated/ent); \
-	untracked=$$(git ls-files --others --exclude-standard -- internal/storage/postgres/internal/generated/ent); \
+	changed=$$(git diff --name-status -- go.mod go.sum pkg/storage/postgres/generated/ent); \
+	untracked=$$(git ls-files --others --exclude-standard -- pkg/storage/postgres/generated/ent); \
 	if [[ -n "$$changed" || -n "$$untracked" ]]; then \
 	  echo "Ent generation changed the following files. Run make gen-ent and include its output."; \
 	  printf "%s\n" "$$changed" "$$untracked"; \
@@ -248,7 +237,7 @@ release-check-clean:
 .PHONY: release-check-clean-apigen
 release-check-clean-apigen:
 	@set -euo pipefail; \
-	dirty="$$(git status --porcelain -- apigen)"; \
+	dirty="$$(git status --porcelain -- api/wes pkg/client/generated/wes pkg/server/generated/wes)"; \
 	if [[ -n "$$dirty" ]]; then \
 	  if [[ "$(DRY_RUN)" == "1" ]]; then \
 	    echo "WARN: apigen tree is dirty (dry run continuing)"; \
@@ -263,9 +252,7 @@ release-check-clean-apigen:
 .PHONY: release-check-clean-client
 release-check-clean-client:
 	@set -euo pipefail; \
-	# The client bindings live in apigen/client (no separate Go module), so scope the
-	# clean-tree check to that directory.
-	dirty="$$(git status --porcelain -- apigen/client)"; \
+	dirty="$$(git status --porcelain -- pkg/client/generated/wes)"; \
 	if [[ -n "$$dirty" ]]; then \
 	  if [[ "$(DRY_RUN)" == "1" ]]; then \
 	    echo "WARN: client tree is dirty (dry run continuing)"; \
@@ -310,8 +297,7 @@ release-test-apigen:
 	  echo "Skipping apigen tests (RUN_TESTS=$(RUN_TESTS))"; \
 	  exit 0; \
 	fi; \
-	cd apigen; \
-	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test ./...
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test ./pkg/client/generated/wes ./pkg/server/generated/wes
 
 .PHONY: release-test-client
 release-test-client:
@@ -320,8 +306,7 @@ release-test-client:
 	  echo "Skipping client tests (RUN_TESTS=$(RUN_TESTS))"; \
 	  exit 0; \
 	fi; \
-	# Client bindings live in apigen/client within the root module.
-	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test ./apigen/client/...
+	CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go test ./pkg/client/generated/wes
 
 .PHONY: release-apigen
 release-apigen: release-check-clean-apigen release-check-apigen-tag release-test-apigen

@@ -18,13 +18,13 @@ via a [Funnel (TES)](https://github.com/calypr/funnel) backend.
 | Path | What |
 |------|------|
 | `cmd/` | Cobra CLI. `serve` mounts the generated WES handlers on Fiber v3 at `/ga4gh/wes/v1` on `:9080`. |
-| `server/` | `WESServer` handlers (`wes_server.go`), the **dispatch/poll loop** (`watcher.go`), engine registration (`runner_setup.go`). |
-| `runner/` | The `Runner` interface (`interface.go`), `nextflow.go` and `sprocket.go` (working runners), `status.go` (TES→WES map), + 3 stubs. |
-| `dbi/` | Shared `Database` interface, run records, and storage errors. |
-| `internal/storage/` | In-memory and Postgres stores. Postgres owns its ent client and Goose migrations. |
-| `internal/tesclient` | Hand-rolled minimal GA4GH TES client (intentionally **not** generated). |
+| `pkg/server/` | `WESServer` handlers (`wes_server.go`), the **dispatch/poll loop** (`watcher.go`), engine registration (`runner_setup.go`). |
+| `pkg/runner/` | The `Runner` interface (`interface.go`), `nextflow.go` and `sprocket.go` (working runners), `status.go` (TES→WES map), + 3 stubs. |
+| `pkg/storage/` | The `Database` contract and its memory and Postgres implementations. |
+| `pkg/client/` | WES, TES, and S3 clients. Generated WES client bindings live in `generated/wes/`. |
+| `pkg/config/` | Configuration types. |
 | `runner_images/` | Runner **images** (Dockerfile + entrypoint + README). `echo`/`nextflow`/`sprocket` complete; others README-only stubs. |
-| `apigen/` | **Generated** OpenAPI bindings — committed, **do not hand-edit.** |
+| `api/wes/` | Bundled WES OpenAPI spec and generator configuration. |
 
 ## Run it
 
@@ -40,15 +40,15 @@ to build or run Turbine itself (generated bindings are committed).
 
 ## Gotchas (read these first)
 
-- **`apigen/**/wes.gen.go` is generated.** Never hand-edit; regenerate with
+- **`pkg/**/generated/wes/wes.gen.go` is generated.** Never hand-edit; regenerate with
   `make gen` (Docker + Redocly + `yq`; `oapi-codegen` v2.8.0). Keep it tracked.
-- **`internal/storage/postgres/internal/generated/ent/**` is generated.** Edit the schemas
-  in `internal/storage/postgres/schema/`, then run `make gen-ent` and keep the output
-  tracked. Use `internal/storage/postgres/migrations/` for matching Goose migrations.
+- **`pkg/storage/postgres/generated/ent/**` is generated.** Edit the schemas
+  in `pkg/storage/postgres/schema/`, then run `make gen-ent` and keep the output
+  tracked. Use `pkg/storage/postgres/migrations/` for matching Goose migrations.
 - **`DEVELOP.md` §2's status table lags the code — trust the source.** The
-  WES→TES **dispatch bridge is implemented** (`server/watcher.go` calls
+  WES→TES **dispatch bridge is implemented** (`pkg/server/watcher.go` calls
   `runner.RunTask`, then polls `Status`) and the **DB abstraction exists**
-  (`dbi/`). `NextflowRunner` and `SprocketRunner` are fully working. What
+  (`pkg/storage/`). `NextflowRunner` and `SprocketRunner` are fully working. What
   remains is the **3 stub runners** — `snakemake`, `cromwell`, `galaxy` — whose
   `RunTask`/`Status` return `"not implemented"` errors, plus wiring them to config.
 - **`runner_setup.go` still sets versions with a `switch r.(type)`** even though
@@ -63,7 +63,7 @@ to build or run Turbine itself (generated bindings are committed).
   dirs with `400 invalid name: work/<run>/`; see `DEVELOP.md §3` and
   [`notes/nest-execution-plan.md`](notes/nest-execution-plan.md).
 - **Nextflow's work dir is now S3-backed when S3 output is configured**
-  (`runner/nextflow.go` `buildTask` sets `NXF_WORK` to
+  (`pkg/runner/nextflow.go` `buildTask` sets `NXF_WORK` to
   `S3Config.RunWorkDir(runID)`) — this is the fix for the nested-TES-sub-task
   path mismatch documented in `nest-execution-plan.md`. It falls back to a
   local container path only when S3 isn't configured, which only works for
@@ -73,13 +73,13 @@ to build or run Turbine itself (generated bindings are committed).
 
 ## Where to start coding
 
-- **Runner pattern:** `runner/nextflow.go` + `runner/interface.go` +
-  `runner/status.go`. Its test `runner/nextflow_test.go` (httptest fake TES) is
+- **Runner pattern:** `pkg/runner/nextflow.go` + `pkg/runner/interface.go` +
+  `pkg/runner/status.go`. Its test `pkg/runner/nextflow_test.go` (httptest fake TES) is
   the model for testing a runner.
-- **Server / dispatch:** `server/wes_server.go` (handlers) +
-  `server/watcher.go` (submit/poll loop).
-- **Persistence seam:** `dbi/interface.go` + `internal/storage/memory/store.go` + `internal/storage/postgres/store.go`
-  (ent ORM; schemas in `internal/storage/postgres/schema/`, migrations in `internal/storage/postgres/migrations/`).
+- **Server / dispatch:** `pkg/server/wes_server.go` (handlers) +
+  `pkg/server/watcher.go` (submit/poll loop).
+- **Persistence seam:** `pkg/storage/interface.go` + `pkg/storage/memory/store.go` + `pkg/storage/postgres/store.go`
+  (ent ORM; schemas in `pkg/storage/postgres/schema/`, migrations in `pkg/storage/postgres/migrations/`).
 - **New runner image:** copy the `runner_images/nextflow/` template
   (`Dockerfile`, `entrypoint.sh`, `tes.config.tpl`, `test/`, README) — see
   `DEVELOP.md §2` "Building a new runner". `test/test-runner.py` is the local
@@ -96,10 +96,9 @@ to build or run Turbine itself (generated bindings are committed).
    proxy: `cromwell`, `galaxy`. Each `runner_images/<engine>/README.md` documents its
    environment contract and the `tesTask` Turbine must emit.
 3. **Drive runners from config** (`image`/`server`/`version`/`TesServer`) in
-   `server/runner_setup.go` (including a `proxy` branch, which is still missing).
+   `pkg/server/runner_setup.go` (including a `proxy` branch, which is still missing).
 4. **Hygiene:** Makefile refs to non-existent
-   `tests/endpoints` and `scripts/run_coverage.sh`; LDFLAGS `-X` the
-   `internal/version` package (not present in-tree — harmless no-op today).
+   `tests/endpoints` and `scripts/run_coverage.sh`.
 
 ---
 Use `/chronicle improve` to refine these instructions from real session history over time.

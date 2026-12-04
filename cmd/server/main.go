@@ -16,12 +16,12 @@ import (
 	"github.com/spf13/cobra"
 	yaml "sigs.k8s.io/yaml"
 
-	generated_wes "github.com/calypr/turbine/apigen/server/wes"
-	"github.com/calypr/turbine/config"
-	"github.com/calypr/turbine/dbi"
-	"github.com/calypr/turbine/internal/storage/memory"
-	"github.com/calypr/turbine/internal/storage/postgres"
-	wes "github.com/calypr/turbine/server"
+	"github.com/calypr/turbine/pkg/config"
+	wes "github.com/calypr/turbine/pkg/server"
+	generated_wes "github.com/calypr/turbine/pkg/server/generated/wes"
+	"github.com/calypr/turbine/pkg/storage"
+	"github.com/calypr/turbine/pkg/storage/memory"
+	"github.com/calypr/turbine/pkg/storage/postgres"
 )
 
 var Port = 9080
@@ -52,8 +52,8 @@ func loadConfig(configPath string) (config.Config, error) {
 	return cfg, nil
 }
 
-func openDatabase(conf config.DatabaseConfig) (dbi.Database, error) {
-	var db dbi.Database
+func openDatabase(conf config.DatabaseConfig) (storage.Database, error) {
+	var db storage.Database
 	if conf.Postgres != nil {
 		db = postgres.New(conf.Postgres.DSN)
 	} else {

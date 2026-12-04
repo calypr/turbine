@@ -18,7 +18,7 @@ together, what is not yet built, and how to run the tests.
 
 Turbine is a **working WES control plane**: it serves the full WES HTTP surface
 (submit / list / status / log / cancel / service-info) over a pluggable
-`dbi.Database` (in-memory or Postgres), and its CLI (`serve` / `submit` / `list` /
+`storage.Database` (in-memory or Postgres), and its CLI (`serve` / `submit` / `list` /
 `engines`) talks to it end-to-end. A submitted run is recorded, then a single
 background **watcher** dispatches it to its `runner.Runner` (`RunTask`) and polls
 the backend (`Status`) to a terminal state. The **Nextflow runner** is fully
@@ -46,9 +46,9 @@ the workflow runner containers. A submodule link to this repo can be found under
 
 Turbine is a single Go module (`github.com/calypr/turbine`) that builds one
 `turbine` binary. The HTTP surface is **generated** from the canonical GA4GH
-OpenAPI spec (oapi-codegen → `apigen/`); the business logic is a small handler
-layer over a pluggable `dbi.Database` (in-memory or Postgres) plus a single background
-watcher that dispatches runs to their runner and polls to completion.
+OpenAPI spec bundled in `api/wes/openapi.yaml`. The handlers use a pluggable
+`storage.Database` (in-memory or Postgres). A background watcher dispatches
+runs to their runner and polls to completion.
 
 ```mermaid
 flowchart LR
@@ -56,8 +56,8 @@ flowchart LR
         CLI["turbine submit / list / engines"]
     end
     subgraph Turbine["Turbine (WES server, :9080)"]
-        API["Generated WES handlers<br/>(apigen/server/wes)"]
-        S["WESServer + Watcher<br/>(dbi.Database store)"]
+        API["Generated WES handlers<br/>(pkg/server/generated/wes)"]
+        S["WESServer + Watcher<br/>(storage.Database store)"]
         R["runner.Runner<br/>(nextflow + sprocket + 3 stubs)"]
     end
     subgraph Backend["Funnel (TES server, :8000)"]
@@ -79,25 +79,26 @@ flowchart LR
 | Path | What it is |
 |------|------------|
 | `main.go` | Entrypoint → `cmd.RootCmd.Execute()`. |
-| `cmd/` | Cobra CLI. `root.go` registers subcommands + the persistent `--server` flag; `server/main.go` = `serve` (loads config, opens the `dbi.Database`, builds the `WESServer`, starts the watcher, mounts the generated WES handler on Fiber v3 at `/ga4gh/wes/v1`, listens on `:9080`); `submit/main.go`, `list/main.go`, `engines/main.go`. |
-| `server/wes_server.go` | `WESServer` — the WES handler implementation (reads/writes run state through `dbi.Database` + the runner `engines` map). Persists `INITIALIZING` (on submit) and `CANCELING` (on cancel). |
-| `server/watcher.go` | `Watcher` — the single background goroutine that submits unsubmitted runs (`runner.RunTask`) and polls their `Status` with per-run exponential backoff; finalizes `CANCELING → CANCELED`. |
-| `server/runner_setup.go` | `SetupRunners(cfg)` — registers one `runner.Runner` per configured engine, selecting the runner by which sub-config is set (priority `nextflow` > `galaxy` > `cromwell` > `sprocket` > `snakemake`). |
-| `runner/` | The `Runner` interface; `nextflow.go` and `sprocket.go` are the **working** engine runners; `galaxy.go` / `cromwell.go` / `snakemake.go` are stubs; `status.go` maps TES→WES states. |
-| `dbi/` | Shared database contract, run records, and storage errors. |
-| `internal/storage/` | In-memory and Postgres stores. `cmd/server` selects the backend and defaults to memory. |
-| `internal/storage/postgres/internal/generated/ent/` | **Generated** ent client (schemas in `internal/storage/postgres/schema/`). Committed and tracked — do not hand-edit; regenerate with `make gen-ent`. |
-| `internal/tesclient` | Minimal hand-rolled GA4GH **TES** client (`CreateTask` / `GetTask`) the engine runners use to talk to Funnel. Deliberately not generated. |
-| `config/base.go`, `default_config.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. TES and S3 have separate host and runner-container endpoint fields. |
-| `apigen/` | **Generated** OpenAPI bindings (`server/wes/wes.gen.go`, `client/wes/wes.gen.go`) + codegen configs. **Committed and tracked — do not hand-edit or gitignore.** |
-| `internal/wesclient` | Thin wrapper over the generated client (`NewClient`, `APIPath = /ga4gh/wes/v1`) so the CLI subcommands don't import `cmd`. |
+| `cmd/` | Cobra CLI. `root.go` registers subcommands + the persistent `--server` flag; `server/main.go` = `serve` (loads config, opens the `storage.Database`, builds the `WESServer`, starts the watcher, mounts the generated WES handler on Fiber v3 at `/ga4gh/wes/v1`, listens on `:9080`); `submit/main.go`, `list/main.go`, `engines/main.go`. |
+| `pkg/server/wes_server.go` | `WESServer` — the WES handler implementation (reads/writes run state through `storage.Database` + the runner `engines` map). Persists `INITIALIZING` (on submit) and `CANCELING` (on cancel). |
+| `pkg/server/watcher.go` | `Watcher` — the single background goroutine that submits unsubmitted runs (`runner.RunTask`) and polls their `Status` with per-run exponential backoff; finalizes `CANCELING → CANCELED`. |
+| `pkg/server/runner_setup.go` | `SetupRunners(cfg)` — registers one `runner.Runner` per configured engine, selecting the runner by which sub-config is set (priority `nextflow` > `galaxy` > `cromwell` > `sprocket` > `snakemake`). |
+| `pkg/runner/` | The `Runner` interface; `nextflow.go` and `sprocket.go` are the **working** engine runners; `galaxy.go` / `cromwell.go` / `snakemake.go` are stubs; `status.go` maps TES→WES states. |
+| `pkg/storage/` | Database contract, run records, and memory and Postgres stores. `cmd/server` selects the backend and defaults to memory. |
+| `pkg/storage/postgres/generated/ent/` | **Generated** ent client (schemas in `pkg/storage/postgres/schema/`). Committed and tracked — do not hand-edit; regenerate with `make gen-ent`. |
+| `pkg/client/tes/` | GA4GH TES client the runners use to submit and inspect tasks in Funnel. |
+| `pkg/client/s3/` | S3 client the Sprocket runner uses to stage workflow inputs. |
+| `pkg/config/base.go`, `default_config.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. TES and S3 have separate host and runner-container endpoint fields. |
+| `api/wes/` | Bundled WES OpenAPI spec and oapi-codegen configs. |
+| `pkg/client/generated/wes/`, `pkg/server/generated/wes/` | Generated WES OpenAPI bindings. |
+| `pkg/client/wes/` | Constructs a WES client from a server base URL. |
 | `runner_images/` | Runner **images** (Dockerfile + entrypoint + README). `echo`, `nextflow`, and `sprocket` are complete; `snakemake`, `cromwell`, `galaxy` are README-only stubs. |
 | `test/` | The funnel/s2 test harness (see [§3](#3-setup-and-testing-with-the-funnels2-framework)). |
 | `ga4gh/workflow-execution-service-schemas/` | GA4GH schemas git submodule — the OpenAPI spec source of truth for codegen. |
 
 ### The `Runner` interface
 
-The pluggable runner contract is intentionally small (`runner/interface.go`):
+The pluggable runner contract is intentionally small (`pkg/runner/interface.go`):
 
 ```go
 type Runner interface {
@@ -133,7 +134,7 @@ There are two **flavors** of runner:
    *remote* engine REST API and maps its status back to WES. Config carries a remote
    `server` URL. No local TES/Funnel, no shared work dir.
 
-### Config system (`config/base.go`)
+### Config system (`pkg/config/base.go`)
 
 ```go
 type Config struct {
@@ -164,8 +165,8 @@ Config is loaded from a YAML file (`--config` flag, else `$TURBINE_CONFIG`; empt
 no engines). Engine runners carry an `image`; proxy runners carry a `server` URL.
 The `database` block selects the persistence backend (`memory` or `postgres`);
 when unset, `cmd/server` falls back to `the in-memory store`. The Postgres backend
-(`internal/storage/postgres/store.go`) takes a `dsn`; on `Connect` it applies the versioned goose
-migrations in `internal/storage/postgres/migrations/` (goose takes a session lock, so concurrent
+(`pkg/storage/postgres/store.go`) takes a `dsn`; on `Connect` it applies the versioned goose
+migrations in `pkg/storage/postgres/migrations/` (goose takes a session lock, so concurrent
 instances are safe) and opens the generated ent client over a pgx-backed pool.
 There is no separate migration step. Create the database before you point
 Turbine at it.
@@ -205,7 +206,7 @@ serve the per-task entries.
 **Where the bytes come from.** Turbine does not capture logs itself. For
 TES-backed runners (Nextflow, Sprocket) the logs are read from the TES backend
 (Funnel), which captures each executor's stdout/stderr, exit code, and timing
-in `task.logs[]` per the GA4GH TES spec. `runner/teslogs.go` (`tesLogsHelper`)
+in `task.logs[]` per the GA4GH TES spec. `pkg/runner/teslogs.go` (`tesLogsHelper`)
 is the shared implementation:
 
 1. **Top-level `run_log`** — `GetTask(backendID)` with `?view=FULL` returns the
@@ -220,12 +221,12 @@ is the shared implementation:
    excluded, the rest become `TaskLog` entries (id, name, stdout/stderr,
    exit code, timing).
 
-**Lifecycle.** The background watcher (`server/watcher.go`) calls
+**Lifecycle.** The background watcher (`pkg/server/watcher.go`) calls
 `Runner.Logs(backendID, runID)` once a run transitions to a terminal state
 (`COMPLETE`/`EXECUTOR_ERROR`/`SYSTEM_ERROR`/`CANCELED`/`PREEMPTED`) and stores
-the result via `dbi.SetLog`. It is best-effort: a failure to read logs does not
+the result via `Database.SetLog`. It is best-effort: a failure to read logs does not
 change the run's terminal state — the run is left log-less and the error is
-logged. `dbi.RunRecord` carries `RunLog` + `TaskLogs`; the in-memory impl
+logged. `storage.RunRecord` carries `RunLog` + `TaskLogs`; the in-memory impl
 deep-copies them (`cloneLog`/`cloneTaskLogs`) and the Postgres impl gets the same
 "detached from stored state" guarantee for free, because ent materializes fresh
 structs for every query — so a backend swap needs no handler changes.
@@ -269,14 +270,14 @@ source so a contributor can start immediately.
 
 | # | Task | Status | Evidence / where to start |
 |---|------|--------|---------------------------|
-| 1 | **WES→TES dispatch bridge** — turn `POST /ga4gh/wes/v1/runs` into a backend task and drive it to completion | **DONE** | `server/watcher.go` submits via `runner.RunTask`, stores the `BackendID`, then polls `runner.Status`; `RunWorkflow` (`server/wes_server.go`) records the run and returns the id. |
-| 2 | **Implement `Runner.RunTask`** — replace the stubs | **PARTIAL** | `runner/nextflow.go` and `runner/sprocket.go` are fully implemented (build a top-level TES task, `Status` via `GetTask` + `MapTESStatus`). `galaxy` / `cromwell` / `snakemake` return `"not implemented"` errors. |
+| 1 | **WES→TES dispatch bridge** — turn `POST /ga4gh/wes/v1/runs` into a backend task and drive it to completion | **DONE** | `pkg/server/watcher.go` submits via `runner.RunTask`, stores the `BackendID`, then polls `runner.Status`; `RunWorkflow` (`pkg/server/wes_server.go`) records the run and returns the id. |
+| 2 | **Implement `Runner.RunTask`** — replace the stubs | **PARTIAL** | `pkg/runner/nextflow.go` and `pkg/runner/sprocket.go` are fully implemented (build a top-level TES task, `Status` via `GetTask` + `MapTESStatus`). `galaxy` / `cromwell` / `snakemake` return `"not implemented"` errors. |
 | 3 | **Multi-engine routing** — pick the right runner per run | **DONE** | `WESServer.engineFor` / `Watcher.engineFor` resolve the requested engine (or the sole configured one); `RunWorkflow` records the chosen `EngineName` on the run. |
 | 4 | **Honor config in runners** — use `image`/`server`/`version`/TES/S3 config | **PARTIAL** | Nextflow and Sprocket consume their runner config plus TES/S3 settings. The three stubs ignore their `server`/`image`; `SetupRunners` has **no `Proxy` branch**, and `runner_setup.go` still sets versions with a `switch r.(type)` instead of `Runner.SetVersion`. |
 | 5 | **New runners** — Snakemake (engine); Cromwell, Galaxy (proxy) | **PARTIAL** | `runner_images/sprocket/` is complete and has a config-driven end-to-end S2/Funnel test. `runner_images/{snakemake,cromwell,galaxy}/` are still README-only stubs. |
-| 6 | **Database interface** — abstract storage for requests + job history | **DONE** | `dbi/interface.go` defines `Database`; `internal/storage/memory/store.go` is the working in-memory impl; `cmd/server` selects the backend. |
-| 7 | **Postgres backend** — implement that interface | **DONE** | `internal/storage/postgres/store.go` implements `Database` on the **ent** ORM (generated client in `internal/storage/postgres/internal/generated/ent/`, schemas in `internal/storage/postgres/schema/`) over pgx v5, with a fully normalized schema: `runs` (one column per scalar, JSONB only for the arbitrary maps the WES spec defines), a 1:1 `run_logs` row, and one `task_logs` row per WES task (ordered by `position`). Run ids come from the `run_id_seq` Postgres sequence. DDL lives in versioned **goose** migrations (`internal/storage/postgres/migrations/`, embedded and applied on `Connect`); `make gen-ent` regenerates the client after schema changes (a new migration is also needed — ent's auto-migration is not used). `cmd/server` selects this backend when `database.postgres` is configured. `internal/storage/postgres/store_test.go` covers the contract against a real server via `TURBINE_TEST_PG_DSN` (skipped otherwise). The harness runs a Docker Postgres (`test-runner.py postgres …`) and can drive the whole end-to-end suite against it with `--database postgres`; CI runs the integration tests in the `test` job. |
-| 8 | **Hygiene / loose ends** | **PARTIAL** | `Makefile` references non-existent `tests/endpoints` (`test-unit` exclusion) and `scripts/run_coverage.sh` (`coverage*` targets); `internal/version` LDFLAGS target isn't in-tree (harmless no-op). |
+| 6 | **Database interface** — abstract storage for requests + job history | **DONE** | `pkg/storage/interface.go` defines `Database`; `pkg/storage/memory/store.go` is the working in-memory impl; `cmd/server` selects the backend. |
+| 7 | **Postgres backend** — implement that interface | **DONE** | `pkg/storage/postgres/store.go` implements `Database` on the **ent** ORM (generated client in `pkg/storage/postgres/generated/ent/`, schemas in `pkg/storage/postgres/schema/`) over pgx v5, with a fully normalized schema: `runs` (one column per scalar, JSONB only for the arbitrary maps the WES spec defines), a 1:1 `run_logs` row, and one `task_logs` row per WES task (ordered by `position`). Run ids come from the `run_id_seq` Postgres sequence. DDL lives in versioned **goose** migrations (`pkg/storage/postgres/migrations/`, embedded and applied on `Connect`); `make gen-ent` regenerates the client after schema changes (a new migration is also needed — ent's auto-migration is not used). `cmd/server` selects this backend when `database.postgres` is configured. `pkg/storage/postgres/store_test.go` covers the contract against a real server via `TURBINE_TEST_PG_DSN` (skipped otherwise). The harness runs a Docker Postgres (`test-runner.py postgres …`) and can drive the whole end-to-end suite against it with `--database postgres`; CI runs the integration tests in the `test` job. |
+| 8 | **Hygiene / loose ends** | **PARTIAL** | `Makefile` references non-existent `tests/endpoints` (`test-unit` exclusion) and `scripts/run_coverage.sh` (`coverage*` targets). |
 
 ### Priority order
 
@@ -321,7 +322,7 @@ The Sprocket runner intentionally uses the official `v0.34.1` image. That
 release provides Sprocket's `--aws-endpoint-url` option, which the POSIX-sh
 entrypoint uses for non-AWS S3 endpoints. Earlier guidance attempted to rely on
 `AWS_ENDPOINT_URL`; do not restore that for Sprocket v0.31.0. S3 credentials are
-rendered by `runner/sprocket.go` into a `sprocket.toml` stored in the run's S3
+rendered by `pkg/runner/sprocket.go` into a `sprocket.toml` stored in the run's S3
 work directory and materialized as a TES FILE input, rather than exposed in the
 logged task environment.
 
@@ -379,19 +380,19 @@ runner conformance run alongside these checks.
 
 ### Postgres tests
 
-`internal/storage/postgres/store_test.go` is a **real-server** integration suite: it skips unless
+`pkg/storage/postgres/store_test.go` is a **real-server** integration suite: it skips unless
 `TURBINE_TEST_PG_DSN` is set, so `make test` stays green without a database. The
 harness can stand one up in Docker (no `psql`/local install needed):
 
 ```bash
 python3 test/test-runner.py postgres launch                       # docker run postgres:16-alpine
 TURBINE_TEST_PG_DSN=$(python3 test/test-runner.py postgres dsn) \
-  CGO_ENABLED=1 go test -v -count=1 -run 'TestPostgres' ./internal/storage/postgres
+  CGO_ENABLED=1 go test -v -count=1 -run 'TestPostgres' ./pkg/storage/postgres
 python3 test/test-runner.py postgres stop
 ```
 
 The suite runs against whatever schema is already there, so point it at a **scratch
-database** — `Connect` applies the goose migrations in `internal/storage/postgres/migrations/` and the
+database** — `Connect` applies the goose migrations in `pkg/storage/postgres/migrations/` and the
 tests `TRUNCATE` the tables between cases. If you reuse a database created by the
 older hand-written backend (which had `runs` + `id_counter` tables and no
 `goose_db_version`), drop the old tables first or use a fresh database.
@@ -558,7 +559,7 @@ curl -s http://localhost:9080/ga4gh/wes/v1/service-info   # Turbine service-info
 ```
 
 Submit returns a run id immediately; the background watcher in
-`server/watcher.go` then submits it to Funnel and polls it to a terminal state.
+`pkg/server/watcher.go` then submits it to Funnel and polls it to a terminal state.
 Cross-check the same run on the Funnel side (`GET /ga4gh/tes/v1/tasks/<id>` on
 `:8000`) to see the backend's view.
 
@@ -585,15 +586,15 @@ make s2-clean           # stop S2 + remove .s2
 
 ## Regenerating codegen (brief)
 
-The WES bindings are generated from the GA4GH OpenAPI spec and **must stay tracked**
-— do not hand-edit `apigen/**/wes.gen.go`.
+The WES generators read the bundled GA4GH OpenAPI spec and configuration in
+`api/wes/`. Regenerate the bindings with these targets and commit the output.
 
 ```bash
 make init-schemas     # git submodule update --init the GA4GH schemas
 make gen              # Docker: bundle spec with Redocly + yq patch, then gen-server + gen-client
-make gen-server       # regenerate apigen/server/wes/wes.gen.go (Fiber v3 strict) only
-make gen-client       # regenerate apigen/client/wes/wes.gen.go only
-make gen-ent          # regenerate the internal/storage/postgres/internal/generated/ent client from internal/storage/postgres/schema/*.go
+make gen-server       # regenerate pkg/server/generated/wes/wes.gen.go (Fiber v3 strict) only
+make gen-client       # regenerate pkg/client/generated/wes/wes.gen.go only
+make gen-ent          # regenerate the pkg/storage/postgres/generated/ent client from pkg/storage/postgres/schema/*.go
 ```
 
 `make gen` requires Docker (Redocly + `mikefarah/yq` images) and the spec file; run
@@ -604,10 +605,10 @@ The Postgres backend keeps the source schema, migrations, and generated client
 in separate directories.
 
 ```text
-internal/storage/postgres/
-├── schema/                 Hand-written ent schema
-├── migrations/             Versioned Goose SQL
-└── internal/generated/ent/ Generated ent client
+pkg/storage/postgres/
+├── schema/          Handwritten Ent schema
+├── migrations/      Versioned Goose SQL
+└── generated/ent/   Generated Ent client
 ```
 
 Edit the Go files in `schema/`, then run `make gen-ent` and commit its output.
@@ -620,7 +621,7 @@ You can run the same schema comparison locally by setting `TURBINE_TEST_PG_DSN`
 to a scratch Postgres database and running:
 
 ```bash
-CGO_ENABLED=1 go test -run '^TestPostgresEntSchemaMatchesMigrations$' ./internal/storage/postgres
+CGO_ENABLED=1 go test -run '^TestPostgresEntSchemaMatchesMigrations$' ./pkg/storage/postgres
 ```
 
 ---
