@@ -2,6 +2,7 @@ package runner
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -87,9 +88,7 @@ func TestToilRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 		t.Errorf("env TOIL_INPUTS_PATH = %v, want %q", env["TOIL_INPUTS_PATH"], ToilInputsPath)
 	}
 	// The job store is a local file job store (subdir of scratch). No AWS_*
-	// reachability vars are ever set (Toil 7's S3 job store needs AWS SDB, which
-	// a bare S3 backend does not implement, so the runner does not try to use
-	// one).
+	// reachability vars are set when S3 credentials are absent.
 	for _, k := range []string{"AWS_ENDPOINT_URL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} {
 		if _, ok := env[k]; ok {
 			t.Errorf("env should not contain %s", k)
@@ -101,7 +100,7 @@ func TestToilRunTaskBuildsExpectedTESTask_NoS3(t *testing.T) {
 		t.Errorf("env TOIL_INPUTS should be set when workflow_params are present")
 	}
 	// No TES auth was configured, so no TES_USER/TOIL_TES_PASSWORD must leak in.
-	for _, k := range []string{"TES_USER", "TOIL_TES_PASSWORD"} {
+	for _, k := range []string{"TES_USER", "TES_PASSWORD"} {
 		if _, ok := env[k]; ok {
 			t.Errorf("env should not contain %s when no TES auth is configured", k)
 		}
@@ -343,5 +342,42 @@ func TestToilOutputDirHelper(t *testing.T) {
 	r2 := NewToilRunner(config.ToilConfig{}, config.TesConfig{}, config.S3Config{OutputPrefix: "turbine"})
 	if got := r2.OutputDirFor("run-7"); got != "" {
 		t.Errorf("OutputDirFor without bucket = %q, want empty", got)
+	}
+}
+
+type toilDeadlineTransport struct {
+	t *testing.T
+}
+
+func (tr toilDeadlineTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if _, ok := req.Context().Deadline(); !ok {
+		tr.t.Error("TES submission has no request deadline")
+	}
+	return &http.Response{
+		StatusCode: http.StatusCreated,
+		Body:       io.NopCloser(strings.NewReader(`{"id":"task-42"}`)),
+	}, nil
+}
+
+func TestToilSubmitSetsRequestDeadline(t *testing.T) {
+	r := NewToilRunner(config.ToilConfig{Image: "toil:local"}, config.TesConfig{Endpoint: "http://tes.invalid"}, config.S3Config{})
+	r.tes.HTTPClient = &http.Client{Transport: toilDeadlineTransport{t: t}}
+	if id, err := r.RunTask(wes.RunRequest{WorkflowUrl: "pipeline.cwl"}); err != nil || id != "task-42" {
+		t.Fatalf("RunTask = (%q, %v), want (task-42, nil)", id, err)
+	}
+}
+
+func TestToilJobStoreUsesDefaultAWSEndpoint(t *testing.T) {
+	s3 := toilS3()
+	s3.Endpoint = ""
+	r := NewToilRunner(config.ToilConfig{Image: "toil:local"}, config.TesConfig{Endpoint: "http://tes.invalid"}, s3)
+	tags := map[string]string{RunIDTag: "run-42"}
+	task := r.buildTask(wes.RunRequest{WorkflowUrl: "s3://funnel/pipeline.cwl", Tags: &tags})
+	env := task.Executors[0].Env
+	if got := env["TOIL_JOB_STORE"]; got != "aws:us-east-1:run-42" {
+		t.Errorf("TOIL_JOB_STORE = %q, want aws:us-east-1:run-42", got)
+	}
+	if value, exists := env["AWS_ENDPOINT_URL"]; exists {
+		t.Errorf("AWS_ENDPOINT_URL = %q, want unset", value)
 	}
 }

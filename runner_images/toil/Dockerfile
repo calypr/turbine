@@ -81,6 +81,16 @@ RUN pip install --no-cache-dir "toil[cwl]==9.6.0" \
 ADD --chmod=0644 --checksum=sha256:1de3a10414fe1ef0ecd2af99a1dcc4463c2d9108f34c9acc02712a7eac5989c3 https://raw.githubusercontent.com/kellrott/toil/2b26b1b43a1b81661af8d2dea1ffca52ab6dbee3/src/toil/lib/aws/utils.py /usr/local/lib/python3.12/site-packages/toil/lib/aws/utils.py
 ADD --chmod=0644 --checksum=sha256:413bad701a30b87654ec91c18f9e32475648dc3217a0621344928ee456bd03ab https://raw.githubusercontent.com/kellrott/toil/2b26b1b43a1b81661af8d2dea1ffca52ab6dbee3/src/toil/lib/aws/s3.py /usr/local/lib/python3.12/site-packages/toil/lib/aws/s3.py
 
+# cwltool runs DockerRequirement images through udocker inside each TES worker.
+# Bundle the runtime tools at build time. Pulled layers and container files
+# live on the worker's writable scratch volume.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir "udocker==1.3.17" \
+    && UDOCKER_DIR=/opt/udocker udocker --allow-root install
+
+COPY --chmod=0755 udocker-wrapper.sh /usr/local/bin/turbine-udocker
 COPY entrypoint.sh /usr/local/bin/turbine-toil-entrypoint
 # sitecustomize.py is auto-imported by Python at startup; it makes the TES
 # plugin trust the locally-tagged TOIL_APPLIANCE_SELF instead of probing the

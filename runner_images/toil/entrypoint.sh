@@ -18,7 +18,7 @@
 #   Required:
 #     TES_ENDPOINT   TES/Funnel base URL, no trailing slash (e.g. http://127.0.0.1:8000)
 #                    (mapped to TOIL_TES_ENDPOINT for the plugin)
-#     WORKFLOW_URL   local path of the CWL (Funnel materializes the s3:// CWL here)
+#     WORKFLOW_URL   local path or HTTP(S) URL of the CWL
 #   Optional:
 #     TES_USER / TES_PASSWORD  basic auth for the TES endpoint (optional);
 #                     passed to Toil as --tesUser/--tesPassword.
@@ -54,7 +54,7 @@ fi
 
 # --- required ---------------------------------------------------------------
 : "${TES_ENDPOINT:?TES_ENDPOINT is required (e.g. http://127.0.0.1:8000)}"
-: "${WORKFLOW_URL:?WORKFLOW_URL is required (local path of a CWL file)}"
+: "${WORKFLOW_URL:?WORKFLOW_URL is required (CWL file path or HTTP(S) URL)}"
 TES_ENDPOINT="${TES_ENDPOINT%/}"
 
 # --- optional with defaults -------------------------------------------------
@@ -78,7 +78,7 @@ export TOIL_WORKDIR
 export TMPDIR="${TOIL_WORKDIR%/}/tmp"
 mkdir -p "$TMPDIR"
 
-# Toil 7 creates its default config dir at $HOME/.toil at startup. On a
+# Toil creates its default config dir at $HOME/.toil at startup. On a
 # --read-only container $HOME (usually /root) is not writable, so point HOME at
 # the rw scratch volume. This must happen before toil-cwl-runner is invoked.
 export HOME="${TOIL_WORKDIR%/}/home"
@@ -100,17 +100,16 @@ if [ -n "${TOIL_INPUTS:-}" ]; then
     INPUTS_ARG="$TOIL_INPUTS_PATH"
 fi
 
-if [ ! -f "$WORKFLOW_URL" ]; then
-    die "workflow CWL not found at $WORKFLOW_URL (expected a local path Funnel materialized)"
-fi
+case "$WORKFLOW_URL" in
+    http://*|https://*) ;;
+    *)
+        if [ ! -f "$WORKFLOW_URL" ]; then
+            die "workflow CWL not found at $WORKFLOW_URL (expected a local path Funnel materialized)"
+        fi
+        ;;
+esac
 
 # --- build + run ------------------------------------------------------------
-if [ "${DEBUG:-0}" = "1" ]; then
-    VERBOSE="-v"
-else
-    VERBOSE=""
-fi
-
 log "TES endpoint : $TOIL_TES_ENDPOINT"
 log "Workflow     : $WORKFLOW_URL"
 log "Job store    : $TOIL_JOB_STORE"
@@ -122,6 +121,7 @@ log "Inputs file  : ${INPUTS_ARG:-<none>}"
 # (see above) rather than via env var.
 ARGS=(toil-cwl-runner
     --batchSystem tes
+    --user-space-docker-cmd turbine-udocker
     --tesEndpoint "$TES_ENDPOINT"
     --jobStore "$TOIL_JOB_STORE"
     --outdir "$TOIL_OUT"
@@ -132,15 +132,9 @@ if [ -n "${TES_USER:-}" ]; then
     if [ -z "${TES_PASSWORD:-}" ]; then die "TES_USER set but TES_PASSWORD is empty"; fi
     ARGS+=(--tesPassword "$TES_PASSWORD")
 fi
-if [ -n "$VERBOSE" ]; then ARGS+=("$VERBOSE"); fi
+if [ "${DEBUG:-0}" = "1" ]; then ARGS+=(--logDebug); fi
 ARGS+=("$WORKFLOW_URL")
 if [ -n "$INPUTS_ARG" ]; then ARGS+=("$INPUTS_ARG"); fi
 
-log "cmd          : ${ARGS[*]}"
-
 # Run and propagate the exit code (so the TES task's exit code is meaningful).
-set +e
-"${ARGS[@]}"
-rc=$?
-set -e
-exit "$rc"
+exec "${ARGS[@]}"

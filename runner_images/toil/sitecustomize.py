@@ -35,6 +35,7 @@ plugin making assumptions that do not hold in Turbine's setup:
    workers can reach the same object store as the manager.
 """
 
+import logging
 import os
 
 # Environment variables that must be copied from the manager into every nested
@@ -83,5 +84,11 @@ def _patch() -> None:
         # simply will not receive the forwarded AWS_* vars.
         pass
 
+
+# Toil's debug dump includes the TES password and bearer token. Suppress the
+# full options dump while keeping the rest of the debug output.
+logging.getLogger("toil.common").addFilter(
+    lambda record: record.msg != "Loaded configuration: %s"
+)
 
 _patch()

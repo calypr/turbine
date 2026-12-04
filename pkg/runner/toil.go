@@ -140,7 +140,14 @@ func (r *ToilRunner) Setup() error {
 // RunTask builds a single top-level TES task from a WES run request and submits
 // it to the TES server, returning the new task id.
 func (r *ToilRunner) RunTask(task wes.RunRequest) (string, error) {
-	return r.tes.CreateTask(context.Background(), r.buildTask(task))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return r.tes.CreateTask(ctx, r.buildTask(task))
+}
+
+// LookupDispatch recovers the manager ID when a TES submission may have succeeded.
+func (r *ToilRunner) LookupDispatch(token string) (string, error) {
+	return lookupTESDispatch(r.tes, token)
 }
 
 // Status reports the WES state of the TES task identified by backendID by
@@ -207,7 +214,7 @@ func (r *ToilRunner) buildTask(task wes.RunRequest) tes.Task {
 	// valid name and Toil creates the bucket on first use. When S3 is not
 	// configured we fall back to a local file store, which only works for
 	// single-process CWL (no nested workers can see it).
-	if r.S3.AccessKey != "" && r.S3.Endpoint != "" {
+	if r.S3.AccessKey != "" {
 		region := r.S3.Region
 		if region == "" {
 			region = "us-east-1"
@@ -222,7 +229,9 @@ func (r *ToilRunner) buildTask(task wes.RunRequest) tes.Task {
 		env["AWS_ACCESS_KEY_ID"] = r.S3.AccessKey
 		env["AWS_SECRET_ACCESS_KEY"] = r.S3.SecretKey
 		env["AWS_DEFAULT_REGION"] = region
-		env["AWS_ENDPOINT_URL"] = endpoint
+		if endpoint != "" {
+			env["AWS_ENDPOINT_URL"] = endpoint
+		}
 	} else {
 		env["TOIL_JOB_STORE"] = ToilJobStorePath
 	}

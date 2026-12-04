@@ -26,6 +26,11 @@ this image. Inside, `toil-cwl-runner` submits each CWL step as its own TES task
 back to Funnel, which spawns a per-step container running **this** image (via
 `TOIL_APPLIANCE_SELF`).
 
+CWL steps with a `DockerRequirement` pull and run their declared image through
+udocker in the TES worker. The worker uses its scratch volume to store image
+layers and needs network access to the image registry. The outer TES container
+provides isolation, and the worker runs with standard Docker permissions.
+
 > **`task_logs` are empty by design.** The `toil-batch-system-tes` plugin does
 > not tag its nested tasks with Turbine's `turbine.run_id` tag (verified in the
 > plugin source), so Turbine cannot enumerate the run's per-step tasks — only the
@@ -83,7 +88,7 @@ docker run --rm \
 | Variable             | Required | Default                | Description |
 | -------------------- | -------- | ---------------------- | ----------- |
 | `TES_ENDPOINT`       | **yes**  | —                      | TES/Funnel base URL, no trailing slash. Passed to Toil as `--tesEndpoint`. |
-| `WORKFLOW_URL`       | **yes**  | —                      | Local path of the CWL (Funnel materializes the `s3://` CWL here). |
+| `WORKFLOW_URL`       | **yes**  | —                      | Local path or HTTP(S) URL of the CWL. Funnel stages an `s3://` workflow at a local path. |
 | `TOIL_JOB_STORE`     | no       | `$TOIL_WORKDIR/jobstore` | The Toil job store locator. Turbine sets this to an `aws:<region>:<name>` object-storage store when S3 is configured (and also sets the `AWS_*` vars below); the default local path is only used as a no-S3 fallback for single-process CWL. |
 | `TOIL_OUT`           | no       | `/turbine/outputs`     | Toil `--outdir`. |
 | `TOIL_WORKDIR`       | no       | `/turbine/scratch`     | rw scratch dir for cwd + TMPDIR + the job file. |
@@ -91,7 +96,7 @@ docker run --rm \
 | `TOIL_INPUTS_PATH`   | no       | `$TOIL_WORKDIR/inputs.yaml` | Where `TOIL_INPUTS` is written. |
 | `TOIL_CLEAN`         | no       | `onSuccess`            | Toil `--clean` mode. |
 | `TES_USER` / `TES_PASSWORD` | no | —          | Basic auth for the TES endpoint (optional; local Funnel needs none). |
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_DEFAULT_REGION` / `AWS_ENDPOINT_URL` | no | — | Set by Turbine when S3 is configured, so the `aws:` job store resolves against the S3-compatible endpoint. The image's `sitecustomize.py` copies every `AWS_*` var from the manager into each nested worker's env, so workers can resume the same store. |
+| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_DEFAULT_REGION` / `AWS_ENDPOINT_URL` | no | — | Set by Turbine when S3 is configured, so the `aws:` job store can authenticate. Turbine sets `AWS_ENDPOINT_URL` for a custom S3 endpoint and leaves it unset for AWS. The image's `sitecustomize.py` copies every `AWS_*` var from the manager into each nested worker's env, so workers can resume the same store. |
 | `DEBUG`              | no       | `0`                    | `1` for verbose Toil logging. |
 
 When S3 is configured the runner emits an `aws:<region>:<name>` job store (name

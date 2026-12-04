@@ -467,8 +467,7 @@ runner-toil-local:
 	  $(MAKE) runner-toil; \
 	fi; \
 	echo "Running Toil runner end-to-end (CWL hello-world via TES) against a local Funnel TES server..."; \
-	python3 test/test-runner.py \
-	  --runner-image "$(RUNNER_TOIL_IMAGE):$(RUNNER_TOIL_TAG)" \
+	TURBINE_TOIL_RUNNER_IMAGE="$(RUNNER_TOIL_IMAGE):$(RUNNER_TOIL_TAG)" python3 test/test-runner.py \
 	  --workdir "$(RUNNER_TEST_WORKSPACE)" \
 	  test toil-helloworld
 
