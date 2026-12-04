@@ -1,14 +1,21 @@
-# Turbine
-
 <p align="center">
   <a href="https://github.com/calypr/turbine/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/github/actions/workflow/status/calypr/turbine/ci.yml?branch=main&amp;label=CI&amp;logo=github" alt="CI status">
+    <img src="https://github.com/calypr/turbine/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status on main">
   </a>
   <a href="https://github.com/calypr/turbine/releases">
-    <img src="https://img.shields.io/badge/version-development-orange" alt="Project version: development">
+    <img src="https://img.shields.io/badge/status-development-orange" alt="Project status: development">
   </a>
   <a href="https://go.dev/doc/go1.26">
     <img src="https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&amp;logoColor=white" alt="Go 1.26">
+  </a>
+  <a href="https://ga4gh.github.io/workflow-execution-service-schemas/">
+    <img src="https://img.shields.io/badge/WES-1.1.0-006B75" alt="GA4GH WES 1.1.0">
+  </a>
+  <a href="https://ga4gh.github.io/task-execution-schemas/">
+    <img src="https://img.shields.io/badge/Backend-TES-006B75" alt="GA4GH TES backend">
+  </a>
+  <a href="DEVELOP.md#postgres-tests">
+    <img src="https://img.shields.io/badge/Storage-PostgreSQL-336791?logo=postgresql&amp;logoColor=white" alt="PostgreSQL storage">
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT">
