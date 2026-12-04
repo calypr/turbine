@@ -4,7 +4,7 @@ package ent
 
 import (
 	"github.com/calypr/turbine/internal/storage/postgres/internal/ent/run"
-	"github.com/calypr/turbine/internal/storage/postgres/internal/ent/schema"
+	"github.com/calypr/turbine/internal/storage/postgres/schema"
 )
 
 // The init function reads all schema descriptors with runtime code

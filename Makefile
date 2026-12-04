@@ -109,8 +109,8 @@ gen-client:
 .PHONY: gen-ent
 gen-ent:
 	@set -e; echo "Regenerating the ent client for the Postgres schema..."; \
-	cd internal/storage/postgres/internal/ent; go generate ./...; \
-	echo "Generated the ent client into ./internal/storage/postgres/internal/ent (schema: internal/storage/postgres/internal/ent/schema)"; \
+	go generate ./internal/storage/postgres; \
+	echo "Generated the ent client into ./internal/storage/postgres/internal/ent (schema: internal/storage/postgres/schema)"; \
 	echo "Note: schema changes also need a goose migration in internal/storage/postgres/migrations - ent's auto-migration is not used.";
 
 .PHONY: fmt

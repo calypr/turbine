@@ -1,7 +1,4 @@
-// Package schema holds the ent schema for Turbine's Postgres backend. The
-// generated client lives in the parent directory (`internal/storage/postgres/internal/ent`) and, like
-// `apigen/**/wes.gen.go`, is committed and must not be hand-edited — regenerate
-// it with `make gen-ent`.
+// Package schema defines the ent model for Turbine's Postgres backend.
 package schema
 
 import (

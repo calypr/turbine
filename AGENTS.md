@@ -42,10 +42,9 @@ to build or run Turbine itself (generated bindings are committed).
 
 - **`apigen/**/wes.gen.go` is generated.** Never hand-edit; regenerate with
   `make gen` (Docker + Redocly + `yq`; `oapi-codegen` v2.8.0). Keep it tracked.
-- **`internal/storage/postgres/internal/ent/**` is generated too** (everything except `internal/storage/postgres/internal/ent/schema/`). Never
-  hand-edit; regenerate with `make gen-ent` (no Docker needed) and keep it
-  tracked. Schema changes also need a goose migration in `internal/storage/postgres/migrations/` —
-  ent's auto-migration is deliberately not used.
+- **`internal/storage/postgres/internal/ent/**` is generated.** Edit the schemas
+  in `internal/storage/postgres/schema/`, then run `make gen-ent` and keep the output
+  tracked. Use `internal/storage/postgres/migrations/` for matching Goose migrations.
 - **`DEVELOP.md` §2's status table lags the code — trust the source.** The
   WES→TES **dispatch bridge is implemented** (`server/watcher.go` calls
   `runner.RunTask`, then polls `Status`) and the **DB abstraction exists**
@@ -80,7 +79,7 @@ to build or run Turbine itself (generated bindings are committed).
 - **Server / dispatch:** `server/wes_server.go` (handlers) +
   `server/watcher.go` (submit/poll loop).
 - **Persistence seam:** `dbi/interface.go` + `internal/storage/memory/store.go` + `internal/storage/postgres/store.go`
-  (ent ORM; schemas in `internal/storage/postgres/internal/ent/schema/`, migrations in `internal/storage/postgres/migrations/`).
+  (ent ORM; schemas in `internal/storage/postgres/schema/`, migrations in `internal/storage/postgres/migrations/`).
 - **New runner image:** copy the `runner_images/nextflow/` template
   (`Dockerfile`, `entrypoint.sh`, `tes.config.tpl`, `test/`, README) — see
   `DEVELOP.md §2` "Building a new runner". `test/test-runner.py` is the local
