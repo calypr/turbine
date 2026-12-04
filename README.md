@@ -11,12 +11,6 @@
   <a href="https://ga4gh.github.io/workflow-execution-service-schemas/">
     <img src="https://img.shields.io/badge/WES-1.1.0-006B75" alt="GA4GH WES 1.1.0">
   </a>
-  <a href="https://ga4gh.github.io/task-execution-schemas/">
-    <img src="https://img.shields.io/badge/Backend-TES-006B75" alt="GA4GH TES backend">
-  </a>
-  <a href="DEVELOP.md#postgres-tests">
-    <img src="https://img.shields.io/badge/Storage-PostgreSQL-336791?logo=postgresql&amp;logoColor=white" alt="PostgreSQL storage">
-  </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT">
   </a>
