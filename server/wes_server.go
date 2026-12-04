@@ -5,6 +5,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -127,24 +128,15 @@ func (s *WESServer) engineFor(req *generated_wes.RunRequest) runner.Runner {
 // --- StrictServerInterface ---
 
 func (s *WESServer) ListRuns(ctx context.Context, req generated_wes.ListRunsRequestObject) (generated_wes.ListRunsResponseObject, error) {
-	records, err := s.db.ListAll()
+	statuses, err := s.db.ListRunStatuses()
 	if err != nil {
-		return nil, fmt.Errorf("failed to list runs: %w", err)
+		slog.Error("failed to list runs", "error", err)
+		return generated_wes.ListRuns500JSONResponse(databaseError()), nil
 	}
 
-	ids := make([]string, 0, len(records))
-	byID := make(map[string]dbi.RunRecord, len(records))
-	for _, rec := range records {
-		ids = append(ids, rec.ID)
-		byID[rec.ID] = rec
-	}
-	sort.Strings(ids)
-
-	items := make([]generated_wes.RunListResponse_Runs_Item, 0, len(ids))
-	for _, id := range ids {
-		rec := byID[id]
-		state := rec.State
-		rs := generated_wes.RunStatus{RunId: rec.ID, State: &state}
+	sort.Slice(statuses, func(i, j int) bool { return statuses[i].RunId < statuses[j].RunId })
+	items := make([]generated_wes.RunListResponse_Runs_Item, 0, len(statuses))
+	for _, rs := range statuses {
 		item := generated_wes.RunListResponse_Runs_Item{}
 		if err := item.FromRunStatus(rs); err != nil {
 			return nil, fmt.Errorf("failed to wrap run status: %w", err)
@@ -246,8 +238,12 @@ func engineName(req *generated_wes.RunRequest) string {
 
 func (s *WESServer) GetRunStatus(ctx context.Context, req generated_wes.GetRunStatusRequestObject) (generated_wes.GetRunStatusResponseObject, error) {
 	rec, err := s.db.GetRun(req.RunId)
-	if err != nil {
+	if errors.Is(err, dbi.ErrNotFound) {
 		return generated_wes.GetRunStatus404JSONResponse(notFound("run not found")), nil
+	}
+	if err != nil {
+		slog.Error("failed to load run", "run_id", req.RunId, "error", err)
+		return generated_wes.GetRunStatus500JSONResponse(databaseError()), nil
 	}
 	state := rec.State
 	return generated_wes.GetRunStatus200JSONResponse(generated_wes.RunStatus{RunId: rec.ID, State: &state}), nil
@@ -255,8 +251,12 @@ func (s *WESServer) GetRunStatus(ctx context.Context, req generated_wes.GetRunSt
 
 func (s *WESServer) GetRunLog(ctx context.Context, req generated_wes.GetRunLogRequestObject) (generated_wes.GetRunLogResponseObject, error) {
 	rec, err := s.db.GetRun(req.RunId)
-	if err != nil {
+	if errors.Is(err, dbi.ErrNotFound) {
 		return generated_wes.GetRunLog404JSONResponse(notFound("run not found")), nil
+	}
+	if err != nil {
+		slog.Error("failed to load run", "run_id", req.RunId, "error", err)
+		return generated_wes.GetRunLog500JSONResponse(databaseError()), nil
 	}
 
 	state := rec.State
@@ -308,8 +308,12 @@ func (s *WESServer) GetRunLog(ctx context.Context, req generated_wes.GetRunLogRe
 
 func (s *WESServer) CancelRun(ctx context.Context, req generated_wes.CancelRunRequestObject) (generated_wes.CancelRunResponseObject, error) {
 	rec, err := s.db.GetRun(req.RunId)
-	if err != nil {
+	if errors.Is(err, dbi.ErrNotFound) {
 		return generated_wes.CancelRun404JSONResponse(notFound("run not found")), nil
+	}
+	if err != nil {
+		slog.Error("failed to load run", "run_id", req.RunId, "error", err)
+		return generated_wes.CancelRun500JSONResponse(databaseError()), nil
 	}
 
 	// A terminal run cannot be cancelled; it is already in its final state, so
@@ -329,8 +333,12 @@ func (s *WESServer) CancelRun(ctx context.Context, req generated_wes.CancelRunRe
 
 func (s *WESServer) ListTasks(ctx context.Context, req generated_wes.ListTasksRequestObject) (generated_wes.ListTasksResponseObject, error) {
 	rec, err := s.db.GetRun(req.RunId)
-	if err != nil {
+	if errors.Is(err, dbi.ErrNotFound) {
 		return generated_wes.ListTasks404JSONResponse(notFound("run not found")), nil
+	}
+	if err != nil {
+		slog.Error("failed to load run", "run_id", req.RunId, "error", err)
+		return generated_wes.ListTasks500JSONResponse(databaseError()), nil
 	}
 
 	tasks := make([]generated_wes.TaskLog, 0, len(rec.TaskLogs))
@@ -340,8 +348,12 @@ func (s *WESServer) ListTasks(ctx context.Context, req generated_wes.ListTasksRe
 
 func (s *WESServer) GetTask(ctx context.Context, req generated_wes.GetTaskRequestObject) (generated_wes.GetTaskResponseObject, error) {
 	rec, err := s.db.GetRun(req.RunId)
-	if err != nil {
+	if errors.Is(err, dbi.ErrNotFound) {
 		return generated_wes.GetTask404JSONResponse(notFound("run not found")), nil
+	}
+	if err != nil {
+		slog.Error("failed to load run", "run_id", req.RunId, "error", err)
+		return generated_wes.GetTask500JSONResponse(databaseError()), nil
 	}
 
 	for _, tl := range rec.TaskLogs {
@@ -409,6 +421,11 @@ func jsonStringMap(value string) (map[string]string, error) {
 	}
 	var result map[string]string
 	return result, json.Unmarshal([]byte(value), &result)
+}
+
+func databaseError() generated_wes.ErrorResponse {
+	message, code := "database operation failed", int32(500)
+	return generated_wes.ErrorResponse{Msg: &message, StatusCode: &code}
 }
 
 func notFound(message string) generated_wes.ErrorResponse {

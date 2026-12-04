@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"entgo.io/ent/dialect"
 	"entgo.io/ent/dialect/sql"
@@ -60,6 +61,34 @@ func (_c *RunCreate) SetOutputDir(v string) *RunCreate {
 func (_c *RunCreate) SetNillableOutputDir(v *string) *RunCreate {
 	if v != nil {
 		_c.SetOutputDir(*v)
+	}
+	return _c
+}
+
+// SetDispatchToken sets the "dispatch_token" field.
+func (_c *RunCreate) SetDispatchToken(v string) *RunCreate {
+	_c.mutation.SetDispatchToken(v)
+	return _c
+}
+
+// SetNillableDispatchToken sets the "dispatch_token" field if the given value is not nil.
+func (_c *RunCreate) SetNillableDispatchToken(v *string) *RunCreate {
+	if v != nil {
+		_c.SetDispatchToken(*v)
+	}
+	return _c
+}
+
+// SetDispatchStartedAt sets the "dispatch_started_at" field.
+func (_c *RunCreate) SetDispatchStartedAt(v time.Time) *RunCreate {
+	_c.mutation.SetDispatchStartedAt(v)
+	return _c
+}
+
+// SetNillableDispatchStartedAt sets the "dispatch_started_at" field if the given value is not nil.
+func (_c *RunCreate) SetNillableDispatchStartedAt(v *time.Time) *RunCreate {
+	if v != nil {
+		_c.SetDispatchStartedAt(*v)
 	}
 	return _c
 }
@@ -211,6 +240,10 @@ func (_c *RunCreate) defaults() {
 		v := run.DefaultOutputDir
 		_c.mutation.SetOutputDir(v)
 	}
+	if _, ok := _c.mutation.DispatchToken(); !ok {
+		v := run.DefaultDispatchToken
+		_c.mutation.SetDispatchToken(v)
+	}
 }
 
 // check runs all checks and user-defined validators on the builder.
@@ -226,6 +259,9 @@ func (_c *RunCreate) check() error {
 	}
 	if _, ok := _c.mutation.OutputDir(); !ok {
 		return &ValidationError{Name: "output_dir", err: errors.New(`ent: missing required field "Run.output_dir"`)}
+	}
+	if _, ok := _c.mutation.DispatchToken(); !ok {
+		return &ValidationError{Name: "dispatch_token", err: errors.New(`ent: missing required field "Run.dispatch_token"`)}
 	}
 	if _, ok := _c.mutation.WorkflowURL(); !ok {
 		return &ValidationError{Name: "workflow_url", err: errors.New(`ent: missing required field "Run.workflow_url"`)}
@@ -287,6 +323,14 @@ func (_c *RunCreate) createSpec() (*Run, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.OutputDir(); ok {
 		_spec.SetField(run.FieldOutputDir, field.TypeString, value)
 		_node.OutputDir = value
+	}
+	if value, ok := _c.mutation.DispatchToken(); ok {
+		_spec.SetField(run.FieldDispatchToken, field.TypeString, value)
+		_node.DispatchToken = value
+	}
+	if value, ok := _c.mutation.DispatchStartedAt(); ok {
+		_spec.SetField(run.FieldDispatchStartedAt, field.TypeTime, value)
+		_node.DispatchStartedAt = &value
 	}
 	if value, ok := _c.mutation.WorkflowURL(); ok {
 		_spec.SetField(run.FieldWorkflowURL, field.TypeString, value)
@@ -449,6 +493,36 @@ func (u *RunUpsert) SetOutputDir(v string) *RunUpsert {
 // UpdateOutputDir sets the "output_dir" field to the value that was provided on create.
 func (u *RunUpsert) UpdateOutputDir() *RunUpsert {
 	u.SetExcluded(run.FieldOutputDir)
+	return u
+}
+
+// SetDispatchToken sets the "dispatch_token" field.
+func (u *RunUpsert) SetDispatchToken(v string) *RunUpsert {
+	u.Set(run.FieldDispatchToken, v)
+	return u
+}
+
+// UpdateDispatchToken sets the "dispatch_token" field to the value that was provided on create.
+func (u *RunUpsert) UpdateDispatchToken() *RunUpsert {
+	u.SetExcluded(run.FieldDispatchToken)
+	return u
+}
+
+// SetDispatchStartedAt sets the "dispatch_started_at" field.
+func (u *RunUpsert) SetDispatchStartedAt(v time.Time) *RunUpsert {
+	u.Set(run.FieldDispatchStartedAt, v)
+	return u
+}
+
+// UpdateDispatchStartedAt sets the "dispatch_started_at" field to the value that was provided on create.
+func (u *RunUpsert) UpdateDispatchStartedAt() *RunUpsert {
+	u.SetExcluded(run.FieldDispatchStartedAt)
+	return u
+}
+
+// ClearDispatchStartedAt clears the value of the "dispatch_started_at" field.
+func (u *RunUpsert) ClearDispatchStartedAt() *RunUpsert {
+	u.SetNull(run.FieldDispatchStartedAt)
 	return u
 }
 
@@ -679,6 +753,41 @@ func (u *RunUpsertOne) SetOutputDir(v string) *RunUpsertOne {
 func (u *RunUpsertOne) UpdateOutputDir() *RunUpsertOne {
 	return u.Update(func(s *RunUpsert) {
 		s.UpdateOutputDir()
+	})
+}
+
+// SetDispatchToken sets the "dispatch_token" field.
+func (u *RunUpsertOne) SetDispatchToken(v string) *RunUpsertOne {
+	return u.Update(func(s *RunUpsert) {
+		s.SetDispatchToken(v)
+	})
+}
+
+// UpdateDispatchToken sets the "dispatch_token" field to the value that was provided on create.
+func (u *RunUpsertOne) UpdateDispatchToken() *RunUpsertOne {
+	return u.Update(func(s *RunUpsert) {
+		s.UpdateDispatchToken()
+	})
+}
+
+// SetDispatchStartedAt sets the "dispatch_started_at" field.
+func (u *RunUpsertOne) SetDispatchStartedAt(v time.Time) *RunUpsertOne {
+	return u.Update(func(s *RunUpsert) {
+		s.SetDispatchStartedAt(v)
+	})
+}
+
+// UpdateDispatchStartedAt sets the "dispatch_started_at" field to the value that was provided on create.
+func (u *RunUpsertOne) UpdateDispatchStartedAt() *RunUpsertOne {
+	return u.Update(func(s *RunUpsert) {
+		s.UpdateDispatchStartedAt()
+	})
+}
+
+// ClearDispatchStartedAt clears the value of the "dispatch_started_at" field.
+func (u *RunUpsertOne) ClearDispatchStartedAt() *RunUpsertOne {
+	return u.Update(func(s *RunUpsert) {
+		s.ClearDispatchStartedAt()
 	})
 }
 
@@ -1097,6 +1206,41 @@ func (u *RunUpsertBulk) SetOutputDir(v string) *RunUpsertBulk {
 func (u *RunUpsertBulk) UpdateOutputDir() *RunUpsertBulk {
 	return u.Update(func(s *RunUpsert) {
 		s.UpdateOutputDir()
+	})
+}
+
+// SetDispatchToken sets the "dispatch_token" field.
+func (u *RunUpsertBulk) SetDispatchToken(v string) *RunUpsertBulk {
+	return u.Update(func(s *RunUpsert) {
+		s.SetDispatchToken(v)
+	})
+}
+
+// UpdateDispatchToken sets the "dispatch_token" field to the value that was provided on create.
+func (u *RunUpsertBulk) UpdateDispatchToken() *RunUpsertBulk {
+	return u.Update(func(s *RunUpsert) {
+		s.UpdateDispatchToken()
+	})
+}
+
+// SetDispatchStartedAt sets the "dispatch_started_at" field.
+func (u *RunUpsertBulk) SetDispatchStartedAt(v time.Time) *RunUpsertBulk {
+	return u.Update(func(s *RunUpsert) {
+		s.SetDispatchStartedAt(v)
+	})
+}
+
+// UpdateDispatchStartedAt sets the "dispatch_started_at" field to the value that was provided on create.
+func (u *RunUpsertBulk) UpdateDispatchStartedAt() *RunUpsertBulk {
+	return u.Update(func(s *RunUpsert) {
+		s.UpdateDispatchStartedAt()
+	})
+}
+
+// ClearDispatchStartedAt clears the value of the "dispatch_started_at" field.
+func (u *RunUpsertBulk) ClearDispatchStartedAt() *RunUpsertBulk {
+	return u.Update(func(s *RunUpsert) {
+		s.ClearDispatchStartedAt()
 	})
 }
 

@@ -28,6 +28,12 @@ func (_c *TaskLogCreate) SetPosition(v int) *TaskLogCreate {
 	return _c
 }
 
+// SetRunTaskLogs sets the "run_task_logs" field.
+func (_c *TaskLogCreate) SetRunTaskLogs(v string) *TaskLogCreate {
+	_c.mutation.SetRunTaskLogs(v)
+	return _c
+}
+
 // SetTaskID sets the "task_id" field.
 func (_c *TaskLogCreate) SetTaskID(v string) *TaskLogCreate {
 	_c.mutation.SetTaskID(v)
@@ -184,6 +190,9 @@ func (_c *TaskLogCreate) check() error {
 	if _, ok := _c.mutation.Position(); !ok {
 		return &ValidationError{Name: "position", err: errors.New(`ent: missing required field "TaskLog.position"`)}
 	}
+	if _, ok := _c.mutation.RunTaskLogs(); !ok {
+		return &ValidationError{Name: "run_task_logs", err: errors.New(`ent: missing required field "TaskLog.run_task_logs"`)}
+	}
 	if _, ok := _c.mutation.TaskID(); !ok {
 		return &ValidationError{Name: "task_id", err: errors.New(`ent: missing required field "TaskLog.task_id"`)}
 	}
@@ -278,7 +287,7 @@ func (_c *TaskLogCreate) createSpec() (*TaskLog, *sqlgraph.CreateSpec) {
 		for _, k := range nodes {
 			edge.Target.Nodes = append(edge.Target.Nodes, k)
 		}
-		_node.run_task_logs = &nodes[0]
+		_node.RunTaskLogs = nodes[0]
 		_spec.Edges = append(_spec.Edges, edge)
 	}
 	return _node, _spec
@@ -535,6 +544,11 @@ func (u *TaskLogUpsert) ClearTesURI() *TaskLogUpsert {
 //		Exec(ctx)
 func (u *TaskLogUpsertOne) UpdateNewValues() *TaskLogUpsertOne {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWithNewValues())
+	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
+		if _, exists := u.create.mutation.RunTaskLogs(); exists {
+			s.SetIgnore(tasklog.FieldRunTaskLogs)
+		}
+	}))
 	return u
 }
 
@@ -962,6 +976,13 @@ type TaskLogUpsertBulk struct {
 //		Exec(ctx)
 func (u *TaskLogUpsertBulk) UpdateNewValues() *TaskLogUpsertBulk {
 	u.create.conflict = append(u.create.conflict, sql.ResolveWithNewValues())
+	u.create.conflict = append(u.create.conflict, sql.ResolveWith(func(s *sql.UpdateSet) {
+		for _, b := range u.create.builders {
+			if _, exists := b.mutation.RunTaskLogs(); exists {
+				s.SetIgnore(tasklog.FieldRunTaskLogs)
+			}
+		}
+	}))
 	return u
 }
 

@@ -484,7 +484,9 @@ func (_q *RunQuery) loadTaskLogs(ctx context.Context, query *TaskLogQuery, nodes
 			init(nodes[i])
 		}
 	}
-	query.withFKs = true
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(tasklog.FieldRunTaskLogs)
+	}
 	query.Where(predicate.TaskLog(func(s *sql.Selector) {
 		s.Where(sql.InValues(s.C(run.TaskLogsColumn), fks...))
 	}))
@@ -493,13 +495,10 @@ func (_q *RunQuery) loadTaskLogs(ctx context.Context, query *TaskLogQuery, nodes
 		return err
 	}
 	for _, n := range neighbors {
-		fk := n.run_task_logs
-		if fk == nil {
-			return fmt.Errorf(`foreign-key "run_task_logs" is nil for node %v`, n.ID)
-		}
-		node, ok := nodeids[*fk]
+		fk := n.RunTaskLogs
+		node, ok := nodeids[fk]
 		if !ok {
-			return fmt.Errorf(`unexpected referenced foreign-key "run_task_logs" returned %v for node %v`, *fk, n.ID)
+			return fmt.Errorf(`unexpected referenced foreign-key "run_task_logs" returned %v for node %v`, fk, n.ID)
 		}
 		assign(node, n)
 	}

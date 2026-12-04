@@ -27,6 +27,28 @@ type tesLogsHelper struct {
 	tes *tesclient.Client
 }
 
+func lookupTESDispatch(tes *tesclient.Client, token string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	filter := tesclient.ListTasksFilter{Tags: map[string]string{DispatchTokenTag: token}}
+	for {
+		page, err := tes.ListTasks(ctx, filter)
+		if err != nil {
+			return "", err
+		}
+		for _, task := range page.Tasks {
+			if task != nil && task.Tags[DispatchTokenTag] == token {
+				return task.ID, nil
+			}
+		}
+		if page.NextPageToken == "" {
+			return "", nil
+		}
+		filter.PageToken = page.NextPageToken
+	}
+}
+
 // tesTaskLogToWesLog converts the TES manager task's log (from GetTask FULL
 // view) into the WES Log type. It picks the last log entry (the final attempt)
 // and the first executor log for stdout/stderr/exit_code. message is the

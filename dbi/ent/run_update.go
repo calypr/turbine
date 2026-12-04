@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
@@ -82,6 +83,40 @@ func (_u *RunUpdate) SetNillableOutputDir(v *string) *RunUpdate {
 	if v != nil {
 		_u.SetOutputDir(*v)
 	}
+	return _u
+}
+
+// SetDispatchToken sets the "dispatch_token" field.
+func (_u *RunUpdate) SetDispatchToken(v string) *RunUpdate {
+	_u.mutation.SetDispatchToken(v)
+	return _u
+}
+
+// SetNillableDispatchToken sets the "dispatch_token" field if the given value is not nil.
+func (_u *RunUpdate) SetNillableDispatchToken(v *string) *RunUpdate {
+	if v != nil {
+		_u.SetDispatchToken(*v)
+	}
+	return _u
+}
+
+// SetDispatchStartedAt sets the "dispatch_started_at" field.
+func (_u *RunUpdate) SetDispatchStartedAt(v time.Time) *RunUpdate {
+	_u.mutation.SetDispatchStartedAt(v)
+	return _u
+}
+
+// SetNillableDispatchStartedAt sets the "dispatch_started_at" field if the given value is not nil.
+func (_u *RunUpdate) SetNillableDispatchStartedAt(v *time.Time) *RunUpdate {
+	if v != nil {
+		_u.SetDispatchStartedAt(*v)
+	}
+	return _u
+}
+
+// ClearDispatchStartedAt clears the value of the "dispatch_started_at" field.
+func (_u *RunUpdate) ClearDispatchStartedAt() *RunUpdate {
+	_u.mutation.ClearDispatchStartedAt()
 	return _u
 }
 
@@ -317,6 +352,15 @@ func (_u *RunUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.OutputDir(); ok {
 		_spec.SetField(run.FieldOutputDir, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.DispatchToken(); ok {
+		_spec.SetField(run.FieldDispatchToken, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.DispatchStartedAt(); ok {
+		_spec.SetField(run.FieldDispatchStartedAt, field.TypeTime, value)
+	}
+	if _u.mutation.DispatchStartedAtCleared() {
+		_spec.ClearField(run.FieldDispatchStartedAt, field.TypeTime)
+	}
 	if value, ok := _u.mutation.WorkflowURL(); ok {
 		_spec.SetField(run.FieldWorkflowURL, field.TypeString, value)
 	}
@@ -503,6 +547,40 @@ func (_u *RunUpdateOne) SetNillableOutputDir(v *string) *RunUpdateOne {
 	if v != nil {
 		_u.SetOutputDir(*v)
 	}
+	return _u
+}
+
+// SetDispatchToken sets the "dispatch_token" field.
+func (_u *RunUpdateOne) SetDispatchToken(v string) *RunUpdateOne {
+	_u.mutation.SetDispatchToken(v)
+	return _u
+}
+
+// SetNillableDispatchToken sets the "dispatch_token" field if the given value is not nil.
+func (_u *RunUpdateOne) SetNillableDispatchToken(v *string) *RunUpdateOne {
+	if v != nil {
+		_u.SetDispatchToken(*v)
+	}
+	return _u
+}
+
+// SetDispatchStartedAt sets the "dispatch_started_at" field.
+func (_u *RunUpdateOne) SetDispatchStartedAt(v time.Time) *RunUpdateOne {
+	_u.mutation.SetDispatchStartedAt(v)
+	return _u
+}
+
+// SetNillableDispatchStartedAt sets the "dispatch_started_at" field if the given value is not nil.
+func (_u *RunUpdateOne) SetNillableDispatchStartedAt(v *time.Time) *RunUpdateOne {
+	if v != nil {
+		_u.SetDispatchStartedAt(*v)
+	}
+	return _u
+}
+
+// ClearDispatchStartedAt clears the value of the "dispatch_started_at" field.
+func (_u *RunUpdateOne) ClearDispatchStartedAt() *RunUpdateOne {
+	_u.mutation.ClearDispatchStartedAt()
 	return _u
 }
 
@@ -767,6 +845,15 @@ func (_u *RunUpdateOne) sqlSave(ctx context.Context) (_node *Run, err error) {
 	}
 	if value, ok := _u.mutation.OutputDir(); ok {
 		_spec.SetField(run.FieldOutputDir, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.DispatchToken(); ok {
+		_spec.SetField(run.FieldDispatchToken, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.DispatchStartedAt(); ok {
+		_spec.SetField(run.FieldDispatchStartedAt, field.TypeTime, value)
+	}
+	if _u.mutation.DispatchStartedAtCleared() {
+		_spec.ClearField(run.FieldDispatchStartedAt, field.TypeTime)
 	}
 	if value, ok := _u.mutation.WorkflowURL(); ok {
 		_spec.SetField(run.FieldWorkflowURL, field.TypeString, value)

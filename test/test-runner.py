@@ -1160,6 +1160,7 @@ class PostgresRunner:
     name = "Postgres"
     service = "Postgres"
     ready_timeout = 60
+    owner_label = "org.calypr.turbine.postgres-workdir"
 
     # -- Helpers ----------------------------------------------------------
 
@@ -1184,21 +1185,24 @@ class PostgresRunner:
             "pid": workdir / "postgres.pid",
         }
 
-    def container_running(self, args: argparse.Namespace) -> bool:
-        result = self._docker(
-            ["ps", "-q", "--filter", f"name=^{self.container_name(args)}$",
-             "--filter", "status=running"],
-        )
-        return result.returncode == 0 and bool(result.stdout.strip())
+    def inspect_container(self, name: str) -> Optional[dict]:
+        result = self._docker(["container", "inspect", name])
+        if result.returncode != 0:
+            return None
+        return json.loads(result.stdout)[0]
 
-    def container_exists(self, args: argparse.Namespace) -> bool:
-        result = self._docker(["ps", "-aq", "--filter", f"name=^{self.container_name(args)}$"])
-        return result.returncode == 0 and bool(result.stdout.strip())
+    def container_running(self, args: argparse.Namespace) -> bool:
+        container = self.inspect_container(self.container_name(args))
+        return bool(container and container["State"]["Running"])
+
+    def container_owner(self, container: dict) -> Optional[str]:
+        return (container["Config"]["Labels"] or {}).get(self.owner_label)
 
     def run_argv(self, args: argparse.Namespace, detach: bool) -> List[str]:
         argv = [
             "run",
             "--name", self.container_name(args),
+            "--label", f"{self.owner_label}={self.paths(args)['workdir']}",
             "-p", f"127.0.0.1:{self.port(args)}:5432",
             "-e", f"POSTGRES_USER={args.postgres_user}",
             "-e", f"POSTGRES_PASSWORD={args.postgres_pass}",
@@ -1225,7 +1229,7 @@ class PostgresRunner:
         while time.time() < deadline:
             if port_open(self.port(args)):
                 result = self._docker(
-                    ["exec", self.container_name(args), "pg_isready", "-q",
+                    ["exec", self.container_name(args), "pg_isready", "-q", "-h", "127.0.0.1",
                      "-U", str(args.postgres_user), "-d", str(args.postgres_db)]
                 )
                 if result.returncode == 0:
@@ -1254,46 +1258,51 @@ class PostgresRunner:
         return 0
 
     def launch(self, args: argparse.Namespace) -> int:
-        """Start the Postgres container detached and return once it accepts queries."""
+        self.start(args)
+        return 0
+
+    def start(self, args: argparse.Namespace) -> Optional[str]:
+        """Return the ID of a newly started container, or None when reusing one."""
         self._require_docker()
-        if self.container_running(args):
-            if self.wait_ready(args, timeout_sec=5):
-                print(f"{self.name} already running (container {self.container_name(args)} on :{self.port(args)})")
-                return 0
-            raise RuntimeError(
-                f"container {self.container_name(args)} is running but Postgres is not accepting queries "
-                f"on :{self.port(args)}; inspect with: docker logs {self.container_name(args)}"
-            )
+        name = self.container_name(args)
+        existing = self.inspect_container(name)
+        if existing:
+            if self.container_owner(existing) != str(self.paths(args)["workdir"]):
+                raise RuntimeError(f"container {name} belongs to another setup; choose --postgres-container")
+            bindings = (existing["NetworkSettings"]["Ports"] or {}).get("5432/tcp") or []
+            if existing["State"]["Running"] and any(
+                binding["HostIp"] == "127.0.0.1" and binding["HostPort"] == str(self.port(args))
+                for binding in bindings
+            ) and self.wait_ready(args, timeout_sec=5):
+                print(f"{self.name} already running (container {name} on :{self.port(args)})")
+                return None
+            raise RuntimeError(f"container {name} is not ready on :{self.port(args)}; stop it or choose --postgres-container")
         if port_open(self.port(args)):
             raise RuntimeError(
-                f"port :{self.port(args)} is already serving something that is not container "
-                f"{self.container_name(args)}. Either stop it, choose another port "
-                f"(--postgres-port 5433), or point at the existing server with --postgres-dsn."
+                f"port :{self.port(args)} is already in use; choose --postgres-port "
+                "or point at the existing server with --postgres-dsn."
             )
         self.ensure(args)
-        paths = self.paths(args)
-        paths["workdir"].mkdir(parents=True, exist_ok=True)
-        if self.container_exists(args):
-            self._docker(["rm", "-f", "-v", self.container_name(args)])
         result = self._docker(self.run_argv(args, detach=True))
         if result.returncode != 0:
             raise RuntimeError(f"docker run failed: {(result.stderr or result.stdout).strip()}")
         container_id = result.stdout.strip()
-        if self.wait_ready(args):
-            print(f"{self.name} started (container {self.container_name(args)}, {container_id[:12]}) on 127.0.0.1:{self.port(args)}")
-            return 0
-        tail = self.log_tail(args, 40)
-        raise RuntimeError(
-            f"{self.name} did not become ready on :{self.port(args)} "
-            f"(inspect: docker logs {self.container_name(args)})\n{tail}"
-        )
+        try:
+            if not self.wait_ready(args):
+                tail = self.log_tail(args, 40)
+                raise RuntimeError(f"{self.name} did not become ready on :{self.port(args)}\n{tail}")
+        except BaseException:
+            self.remove(container_id)
+            raise
+        print(f"{self.name} started (container {name}, {container_id[:12]}) on 127.0.0.1:{self.port(args)}")
+        return container_id
 
     def run(self, args: argparse.Namespace) -> int:
         """Run the container in the foreground (Ctrl-C / SIGTERM stops it)."""
         self._require_docker()
         self.ensure(args)
-        if self.container_exists(args):
-            self._docker(["rm", "-f", "-v", self.container_name(args)])
+        if self.inspect_container(self.container_name(args)):
+            raise RuntimeError(f"container {self.container_name(args)} already exists; stop it or choose --postgres-container")
         process = subprocess.Popen(self.run_argv(args, detach=False))
         if not self.wait_ready(args):
             process.terminate()
@@ -1301,12 +1310,26 @@ class PostgresRunner:
         print(f"{self.name} running on 127.0.0.1:{self.port(args)} (container {self.container_name(args)})")
         return process.wait()
 
+    def remove(self, container_id: str) -> None:
+        container = self.inspect_container(container_id)
+        if not container:
+            return
+        if not self.container_owner(container):
+            raise RuntimeError(f"container {container_id} is not managed by the Turbine test harness")
+        result = self._docker(["rm", "-f", "-v", container["Id"]])
+        if result.returncode != 0 and self.inspect_container(container_id):
+            raise RuntimeError(f"failed to remove {self.name} container: {result.stderr.strip()}")
+        print(f"{self.name} stopped (container {container['Name'].lstrip('/')} removed)")
+
     def stop(self, args: argparse.Namespace) -> int:
-        if not self.container_exists(args):
-            print(f"{self.name} is not running (no container {self.container_name(args)})")
+        name = self.container_name(args)
+        container = self.inspect_container(name)
+        if not container:
+            print(f"{self.name} is not running (no container {name})")
             return 0
-        self._docker(["rm", "-f", "-v", self.container_name(args)])
-        print(f"{self.name} stopped (container {self.container_name(args)} removed)")
+        if self.container_owner(container) != str(self.paths(args)["workdir"]):
+            raise RuntimeError(f"container {name} belongs to another setup")
+        self.remove(container["Id"])
         return 0
 
     def status(self, args: argparse.Namespace) -> int:
@@ -1495,19 +1518,15 @@ def postgres_dsn(args: argparse.Namespace) -> str:
     )
 
 
-def ensure_database_services(args: argparse.Namespace) -> None:
-    """Start the Postgres backend when the harness is responsible for it.
-
-    A no-op for the in-memory backend and for an externally supplied DSN.
-    """
+def ensure_database_services(args: argparse.Namespace) -> Optional[str]:
     if postgres_managed_by_harness(args):
-        RUNNERS["postgres"].launch(args)
+        return RUNNERS["postgres"].start(args)
+    return None
 
 
-def stop_database_services(args: argparse.Namespace) -> None:
-    """Stop a harness-managed Postgres container (no-op otherwise)."""
-    if postgres_managed_by_harness(args):
-        RUNNERS["postgres"].stop(args)
+def stop_database_service(container_id: Optional[str]) -> None:
+    if container_id:
+        RUNNERS["postgres"].remove(container_id)
 
 
 def write_turbine_config(path: Path, args: argparse.Namespace) -> None:
@@ -1549,7 +1568,11 @@ def write_turbine_config(path: Path, args: argparse.Namespace) -> None:
         config["database"] = {"postgres": {"dsn": postgres_dsn(args)}}
     else:
         config["database"] = {"memory": {}}
-    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as config_file:
+        os.fchmod(config_file.fileno(), 0o600)
+        json.dump(config, config_file, indent=2)
+        config_file.write("\n")
 
 
 def http_json(url: str) -> Dict[str, Any]:
@@ -1924,11 +1947,14 @@ def cmd_test(args: argparse.Namespace) -> int:
     info("preflight ok (binaries + runner images present)")
 
     services = build_services(args, workdir)
+    postgres_id = None
     try:
         if database_backend(args) == "postgres":
-            info(f"starting Postgres backend ({'harness container' if postgres_managed_by_harness(args) else args.postgres_dsn})")
-            ensure_database_services(args)
-            info(f"Postgres ready (dsn={postgres_dsn(args)})")
+            source = "harness container" if postgres_managed_by_harness(args) else "external database"
+            info(f"using Postgres backend ({source})")
+            postgres_id = ensure_database_services(args)
+            if args.keep and postgres_id:
+                (workdir / "postgres.container").write_text(postgres_id, encoding="utf-8")
         for service in services:
             debug(f"starting {service.name}: {' '.join(service.argv)}")
             service.start()
@@ -1958,7 +1984,7 @@ def cmd_test(args: argparse.Namespace) -> int:
         if not args.keep:
             for service in reversed(services):
                 service.stop()
-            stop_database_services(args)
+            stop_database_service(postgres_id)
         else:
             info("services left running (--keep); logs under " + str(workdir))
 
@@ -1992,35 +2018,29 @@ def cmd_launch(args: argparse.Namespace) -> int:
         print(f"preflight failed: {exc}", file=sys.stderr)
         return 2
 
-    try:
-        ensure_database_services(args)
-    except Exception as exc:
-        print(f"database backend failed: {exc}", file=sys.stderr)
-        return 2
-
-    services = build_services(args, workdir)
-    for svc in services:
-        svc.pid_file = workdir / f"{svc.name}.pid"
-
+    postgres_id = None
     started: List[Service] = []
     try:
+        postgres_id = ensure_database_services(args)
+        services = build_services(args, workdir)
         for svc in services:
-            existing = _read_pid(svc.pid_file)  # type: ignore[arg-type]
+            svc.pid_file = workdir / f"{svc.name}.pid"
+            existing = _read_pid(svc.pid_file)
             if existing is not None and _pid_alive(existing):
                 print(f"{svc.name}: already running (pid {existing}); skipping")
                 continue
             svc.start_detached()
+            started.append(svc)
             if not svc.wait_ready(timeout_sec=60):
                 raise RuntimeError(f"{svc.name} did not become ready")
-            started.append(svc)
+        if postgres_id:
+            (workdir / "postgres.container").write_text(postgres_id, encoding="utf-8")
     except Exception as exc:
         print(f"launch failed: {exc}", file=sys.stderr)
         for svc in reversed(started):
             svc.stop()
-            try:
-                svc.pid_file.unlink()  # type: ignore[union-attr]
-            except FileNotFoundError:
-                pass
+            svc.pid_file.unlink(missing_ok=True)
+        stop_database_service(postgres_id)
         return 1
 
     print("launched (detached):")
@@ -2069,8 +2089,10 @@ def cmd_stop(args: argparse.Namespace) -> int:
     workdir = Path(args.workdir).resolve()
     for name in ("turbine", "funnel", "s2"):  # reverse of launch order
         _stop_one(name, workdir)
-    if postgres_managed_by_harness(args):
-        RUNNERS["postgres"].stop(args)
+    container_file = workdir / "postgres.container"
+    if container_file.is_file():
+        stop_database_service(container_file.read_text(encoding="utf-8").strip())
+        container_file.unlink()
     return 0
 
 

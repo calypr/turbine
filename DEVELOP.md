@@ -166,8 +166,15 @@ when unset, `cmd/server` falls back to `dbi.NewMemory()`. The Postgres backend
 (`dbi/postgres.go`) takes a `dsn`; on `Connect` it applies the versioned goose
 migrations in `dbi/migrations/` (goose takes a session lock, so concurrent
 instances are safe) and opens the generated ent client over a pgx-backed pool.
-There is no separate migration step — pointing Turbine at an empty database just
-works. `default_config.yaml` shows the
+There is no separate migration step. Create the database before you point
+Turbine at it.
+
+Before submitting a TES task, the watcher records a dispatch claim in the
+database and tags the manager task with that claim. If the TES response or the
+write of the task ID fails, the watcher looks up the manager by its tag. It
+does not submit a second task for the same claim. If TES remains reachable but
+reports no matching task after the recovery window, Turbine marks the run
+`SYSTEM_ERROR`. `default_config.yaml` shows the
 nesting: each engine nests its sub-config one level deeper under its own key,
 e.g. `engines.nextflow.nextflow.image`.
 
@@ -382,8 +389,7 @@ several harnesses can run side by side. CI runs this in the `test` job
 
 To run the **whole end-to-end harness** against Postgres instead of the in-memory
 store, pass `--database postgres`; the harness starts the container, writes a
-`database.postgres.dsn` block into the generated Turbine config, and tears the
-container down with the other services:
+`database.postgres.dsn` block into the generated Turbine config, and tears any container it started down with the other services:
 
 ```bash
 python3 test/test-runner.py --database postgres test nextflow-checksum

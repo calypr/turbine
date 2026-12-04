@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"log/slog"
 	"sync"
 	"time"
@@ -25,6 +26,8 @@ import (
 // as it is submitted, and each subsequent non-terminal poll doubles the wait up
 // to PollOptions.Max. A CANCELING or failing run is finalized immediately and
 // never polled again.
+const dispatchRecoveryWindow = 2 * time.Minute
+
 type Watcher struct {
 	srv    *WESServer
 	poll   PollOptions
@@ -115,7 +118,11 @@ func (w *Watcher) process(rec dbi.RunRecord) {
 	// Not yet submitted: dispatch to the runner's backend and record the
 	// backend id so subsequent ticks poll it.
 	if rec.BackendID == "" {
-		w.submit(rec, runner)
+		if rec.DispatchToken == "" {
+			w.submit(rec, runner)
+		} else if w.due(rec.ID) {
+			w.reconcileDispatch(rec, runner)
+		}
 		return
 	}
 
@@ -127,8 +134,18 @@ func (w *Watcher) process(rec dbi.RunRecord) {
 }
 
 // submit dispatches a run to its runner and records the backend id on success.
-// On failure the run is finalized as SYSTEMERROR.
+// On an ambiguous failure, a later tick looks up the claim in the backend.
 func (w *Watcher) submit(rec dbi.RunRecord, r runnerIface) {
+	token := rand.Text()
+	claimed, err := w.srv.db.ClaimDispatch(rec.ID, token, time.Now())
+	if err != nil {
+		slog.Warn("run dispatch claim failed", "run_id", rec.ID, "error", err)
+		return
+	}
+	if !claimed {
+		return
+	}
+
 	slog.Info("submit", "run_id", rec.ID)
 	// rec.Request is a deep copy (from ListActiveRuns), so it is safe to set the
 	// run-id tag on it. The WES request itself does not carry its own id (the id
@@ -141,20 +158,61 @@ func (w *Watcher) submit(rec dbi.RunRecord, r runnerIface) {
 		}
 	}
 	tags[runner.RunIDTag] = rec.ID
+	tags[runner.DispatchTokenTag] = token
 	rec.Request.Tags = &tags
 
 	backendID, err := r.RunTask(rec.Request)
 	if err != nil {
 		slog.Error("run dispatch failed", "run_id", rec.ID, "error", err)
-		w.finalize(rec.ID, generated_wes.SYSTEMERROR)
+		if _, canRecover := r.(runner.DispatchLookup); canRecover {
+			w.arm(rec.ID, true)
+		} else {
+			w.finalize(rec.ID, generated_wes.SYSTEMERROR)
+		}
 		return
 	}
-	if err := w.srv.db.SetBackendID(rec.ID, backendID); err != nil {
+	w.recordBackendID(rec.ID, backendID)
+}
+
+func (w *Watcher) reconcileDispatch(rec dbi.RunRecord, r runnerIface) {
+	lookup, canRecover := r.(runner.DispatchLookup)
+	if canRecover {
+		backendID, err := lookup.LookupDispatch(rec.DispatchToken)
+		if err != nil {
+			slog.Warn("run dispatch lookup failed", "run_id", rec.ID, "error", err)
+			w.arm(rec.ID, true)
+			return
+		}
+		if backendID != "" {
+			w.recordBackendID(rec.ID, backendID)
+			return
+		}
+	}
+	if rec.DispatchStartedAt != nil && time.Since(*rec.DispatchStartedAt) >= dispatchRecoveryWindow {
+		failed, err := w.srv.db.FailDispatch(rec.ID, rec.DispatchToken)
+		if err != nil {
+			slog.Warn("run dispatch failure could not be stored", "run_id", rec.ID, "error", err)
+			w.arm(rec.ID, true)
+			return
+		}
+		if failed {
+			slog.Error("run dispatch could not be recovered", "run_id", rec.ID)
+		}
+		w.clear(rec.ID)
+		return
+	}
+	w.arm(rec.ID, true)
+}
+
+func (w *Watcher) recordBackendID(runID, backendID string) {
+	if err := w.srv.db.SetBackendID(runID, backendID); err != nil {
+		slog.Warn("backend task ID store failed", "run_id", runID, "backend_id", backendID, "error", err)
+		w.arm(runID, true)
 		return
 	}
 	// Arm with a zero interval so the first status poll happens on the very
 	// next tick (prompt feedback for a freshly submitted run).
-	w.arm(rec.ID, false)
+	w.arm(runID, false)
 }
 
 // pollStatus queries the runner for the run's current state and records it,

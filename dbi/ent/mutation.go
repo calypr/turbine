@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
@@ -40,6 +41,8 @@ type RunMutation struct {
 	state                   *string
 	backend_id              *string
 	output_dir              *string
+	dispatch_token          *string
+	dispatch_started_at     *time.Time
 	workflow_url            *string
 	workflow_type           *string
 	workflow_type_version   *string
@@ -305,6 +308,91 @@ func (m *RunMutation) OldOutputDir(ctx context.Context) (v string, err error) {
 // ResetOutputDir resets all changes to the "output_dir" field.
 func (m *RunMutation) ResetOutputDir() {
 	m.output_dir = nil
+}
+
+// SetDispatchToken sets the "dispatch_token" field.
+func (m *RunMutation) SetDispatchToken(s string) {
+	m.dispatch_token = &s
+}
+
+// DispatchToken returns the value of the "dispatch_token" field in the mutation.
+func (m *RunMutation) DispatchToken() (r string, exists bool) {
+	v := m.dispatch_token
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDispatchToken returns the old "dispatch_token" field's value of the Run entity.
+// If the Run object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RunMutation) OldDispatchToken(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDispatchToken is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDispatchToken requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDispatchToken: %w", err)
+	}
+	return oldValue.DispatchToken, nil
+}
+
+// ResetDispatchToken resets all changes to the "dispatch_token" field.
+func (m *RunMutation) ResetDispatchToken() {
+	m.dispatch_token = nil
+}
+
+// SetDispatchStartedAt sets the "dispatch_started_at" field.
+func (m *RunMutation) SetDispatchStartedAt(t time.Time) {
+	m.dispatch_started_at = &t
+}
+
+// DispatchStartedAt returns the value of the "dispatch_started_at" field in the mutation.
+func (m *RunMutation) DispatchStartedAt() (r time.Time, exists bool) {
+	v := m.dispatch_started_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDispatchStartedAt returns the old "dispatch_started_at" field's value of the Run entity.
+// If the Run object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *RunMutation) OldDispatchStartedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDispatchStartedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDispatchStartedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDispatchStartedAt: %w", err)
+	}
+	return oldValue.DispatchStartedAt, nil
+}
+
+// ClearDispatchStartedAt clears the value of the "dispatch_started_at" field.
+func (m *RunMutation) ClearDispatchStartedAt() {
+	m.dispatch_started_at = nil
+	m.clearedFields[run.FieldDispatchStartedAt] = struct{}{}
+}
+
+// DispatchStartedAtCleared returns if the "dispatch_started_at" field was cleared in this mutation.
+func (m *RunMutation) DispatchStartedAtCleared() bool {
+	_, ok := m.clearedFields[run.FieldDispatchStartedAt]
+	return ok
+}
+
+// ResetDispatchStartedAt resets all changes to the "dispatch_started_at" field.
+func (m *RunMutation) ResetDispatchStartedAt() {
+	m.dispatch_started_at = nil
+	delete(m.clearedFields, run.FieldDispatchStartedAt)
 }
 
 // SetWorkflowURL sets the "workflow_url" field.
@@ -787,7 +875,7 @@ func (m *RunMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *RunMutation) Fields() []string {
-	fields := make([]string, 0, 12)
+	fields := make([]string, 0, 14)
 	if m.engine_name != nil {
 		fields = append(fields, run.FieldEngineName)
 	}
@@ -799,6 +887,12 @@ func (m *RunMutation) Fields() []string {
 	}
 	if m.output_dir != nil {
 		fields = append(fields, run.FieldOutputDir)
+	}
+	if m.dispatch_token != nil {
+		fields = append(fields, run.FieldDispatchToken)
+	}
+	if m.dispatch_started_at != nil {
+		fields = append(fields, run.FieldDispatchStartedAt)
 	}
 	if m.workflow_url != nil {
 		fields = append(fields, run.FieldWorkflowURL)
@@ -840,6 +934,10 @@ func (m *RunMutation) Field(name string) (ent.Value, bool) {
 		return m.BackendID()
 	case run.FieldOutputDir:
 		return m.OutputDir()
+	case run.FieldDispatchToken:
+		return m.DispatchToken()
+	case run.FieldDispatchStartedAt:
+		return m.DispatchStartedAt()
 	case run.FieldWorkflowURL:
 		return m.WorkflowURL()
 	case run.FieldWorkflowType:
@@ -873,6 +971,10 @@ func (m *RunMutation) OldField(ctx context.Context, name string) (ent.Value, err
 		return m.OldBackendID(ctx)
 	case run.FieldOutputDir:
 		return m.OldOutputDir(ctx)
+	case run.FieldDispatchToken:
+		return m.OldDispatchToken(ctx)
+	case run.FieldDispatchStartedAt:
+		return m.OldDispatchStartedAt(ctx)
 	case run.FieldWorkflowURL:
 		return m.OldWorkflowURL(ctx)
 	case run.FieldWorkflowType:
@@ -925,6 +1027,20 @@ func (m *RunMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetOutputDir(v)
+		return nil
+	case run.FieldDispatchToken:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDispatchToken(v)
+		return nil
+	case run.FieldDispatchStartedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDispatchStartedAt(v)
 		return nil
 	case run.FieldWorkflowURL:
 		v, ok := value.(string)
@@ -1012,6 +1128,9 @@ func (m *RunMutation) AddField(name string, value ent.Value) error {
 // mutation.
 func (m *RunMutation) ClearedFields() []string {
 	var fields []string
+	if m.FieldCleared(run.FieldDispatchStartedAt) {
+		fields = append(fields, run.FieldDispatchStartedAt)
+	}
 	if m.FieldCleared(run.FieldWorkflowEngine) {
 		fields = append(fields, run.FieldWorkflowEngine)
 	}
@@ -1041,6 +1160,9 @@ func (m *RunMutation) FieldCleared(name string) bool {
 // error if the field is not defined in the schema.
 func (m *RunMutation) ClearField(name string) error {
 	switch name {
+	case run.FieldDispatchStartedAt:
+		m.ClearDispatchStartedAt()
+		return nil
 	case run.FieldWorkflowEngine:
 		m.ClearWorkflowEngine()
 		return nil
@@ -1075,6 +1197,12 @@ func (m *RunMutation) ResetField(name string) error {
 		return nil
 	case run.FieldOutputDir:
 		m.ResetOutputDir()
+		return nil
+	case run.FieldDispatchToken:
+		m.ResetDispatchToken()
+		return nil
+	case run.FieldDispatchStartedAt:
+		m.ResetDispatchStartedAt()
 		return nil
 	case run.FieldWorkflowURL:
 		m.ResetWorkflowURL()
@@ -2350,6 +2478,42 @@ func (m *TaskLogMutation) ResetPosition() {
 	m.addposition = nil
 }
 
+// SetRunTaskLogs sets the "run_task_logs" field.
+func (m *TaskLogMutation) SetRunTaskLogs(s string) {
+	m.run = &s
+}
+
+// RunTaskLogs returns the value of the "run_task_logs" field in the mutation.
+func (m *TaskLogMutation) RunTaskLogs() (r string, exists bool) {
+	v := m.run
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRunTaskLogs returns the old "run_task_logs" field's value of the TaskLog entity.
+// If the TaskLog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *TaskLogMutation) OldRunTaskLogs(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRunTaskLogs is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRunTaskLogs requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRunTaskLogs: %w", err)
+	}
+	return oldValue.RunTaskLogs, nil
+}
+
+// ResetRunTaskLogs resets all changes to the "run_task_logs" field.
+func (m *TaskLogMutation) ResetRunTaskLogs() {
+	m.run = nil
+}
+
 // SetTaskID sets the "task_id" field.
 func (m *TaskLogMutation) SetTaskID(s string) {
 	m.task_id = &s
@@ -2843,6 +3007,7 @@ func (m *TaskLogMutation) SetRunID(id string) {
 // ClearRun clears the "run" edge to the Run entity.
 func (m *TaskLogMutation) ClearRun() {
 	m.clearedrun = true
+	m.clearedFields[tasklog.FieldRunTaskLogs] = struct{}{}
 }
 
 // RunCleared reports if the "run" edge to the Run entity was cleared.
@@ -2908,9 +3073,12 @@ func (m *TaskLogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *TaskLogMutation) Fields() []string {
-	fields := make([]string, 0, 11)
+	fields := make([]string, 0, 12)
 	if m.position != nil {
 		fields = append(fields, tasklog.FieldPosition)
+	}
+	if m.run != nil {
+		fields = append(fields, tasklog.FieldRunTaskLogs)
 	}
 	if m.task_id != nil {
 		fields = append(fields, tasklog.FieldTaskID)
@@ -2952,6 +3120,8 @@ func (m *TaskLogMutation) Field(name string) (ent.Value, bool) {
 	switch name {
 	case tasklog.FieldPosition:
 		return m.Position()
+	case tasklog.FieldRunTaskLogs:
+		return m.RunTaskLogs()
 	case tasklog.FieldTaskID:
 		return m.TaskID()
 	case tasklog.FieldName:
@@ -2983,6 +3153,8 @@ func (m *TaskLogMutation) OldField(ctx context.Context, name string) (ent.Value,
 	switch name {
 	case tasklog.FieldPosition:
 		return m.OldPosition(ctx)
+	case tasklog.FieldRunTaskLogs:
+		return m.OldRunTaskLogs(ctx)
 	case tasklog.FieldTaskID:
 		return m.OldTaskID(ctx)
 	case tasklog.FieldName:
@@ -3018,6 +3190,13 @@ func (m *TaskLogMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetPosition(v)
+		return nil
+	case tasklog.FieldRunTaskLogs:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRunTaskLogs(v)
 		return nil
 	case tasklog.FieldTaskID:
 		v, ok := value.(string)
@@ -3218,6 +3397,9 @@ func (m *TaskLogMutation) ResetField(name string) error {
 	switch name {
 	case tasklog.FieldPosition:
 		m.ResetPosition()
+		return nil
+	case tasklog.FieldRunTaskLogs:
+		m.ResetRunTaskLogs()
 		return nil
 	case tasklog.FieldTaskID:
 		m.ResetTaskID()

@@ -21,4 +21,8 @@ func init() {
 	runDescOutputDir := runFields[4].Descriptor()
 	// run.DefaultOutputDir holds the default value on creation for the output_dir field.
 	run.DefaultOutputDir = runDescOutputDir.Default.(string)
+	// runDescDispatchToken is the schema descriptor for dispatch_token field.
+	runDescDispatchToken := runFields[5].Descriptor()
+	// run.DefaultDispatchToken holds the default value on creation for the dispatch_token field.
+	run.DefaultDispatchToken = runDescDispatchToken.Default.(string)
 }

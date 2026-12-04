@@ -1,12 +1,20 @@
 package dbi
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"os"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
 	"github.com/google/go-cmp/cmp"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3/lock"
 )
 
 // strPtr returns a pointer to a copy of v, for building the WES structs whose
@@ -30,6 +38,11 @@ func postgresTestDB(t *testing.T) Database {
 	if err := db.Connect(); err != nil {
 		t.Fatalf("Connect: %v", err)
 	}
+	t.Cleanup(func() {
+		if err := db.(*postgres).Close(); err != nil {
+			t.Errorf("close Postgres: %v", err)
+		}
+	})
 	return db
 }
 
@@ -414,5 +427,108 @@ func TestPostgresNotConnected(t *testing.T) {
 	}
 	if err := db.UpdateRunState("x", wes.RUNNING); err == nil {
 		t.Fatal("expected UpdateRunState error before Connect")
+	}
+}
+
+func TestPostgresDispatchClaimHasOneWinner(t *testing.T) {
+	db := postgresTestDB(t)
+	truncateRuns(t, db)
+	id, err := db.AddRun(wes.RunRequest{WorkflowUrl: "workflow.nf"}, "nextflow")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := postgresTestDB(t)
+
+	start := make(chan struct{})
+	winners := make(chan string, 8)
+	var calls sync.WaitGroup
+	for i := range 8 {
+		store := db
+		if i%2 == 1 {
+			store = other
+		}
+		calls.Go(func() {
+			<-start
+			token := fmt.Sprintf("dispatch-%d", i)
+			ok, err := store.ClaimDispatch(id, token, time.Now())
+			if err != nil {
+				t.Errorf("claim: %v", err)
+			}
+			if ok {
+				winners <- token
+			}
+		})
+	}
+	close(start)
+	calls.Wait()
+	if got := len(winners); got != 1 {
+		t.Fatalf("claim winners = %d, want 1", got)
+	}
+	token := <-winners
+	rec, err := other.GetRun(id)
+	if err != nil || rec.DispatchToken != token || rec.DispatchStartedAt == nil {
+		t.Fatalf("other connection could not recover the winning claim: %+v, %v", rec, err)
+	}
+	if err := other.SetBackendID(id, "task-1"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.FailDispatch(id, token); ok || err != nil {
+		t.Fatalf("failed an already recovered submission: %t, %v", ok, err)
+	}
+}
+
+func TestPostgresListRunStatusesBeyondBindLimit(t *testing.T) {
+	db := postgresTestDB(t)
+	truncateRuns(t, db)
+	execPostgres(t, db, `INSERT INTO runs (id, engine_name, state, workflow_url, workflow_type, workflow_type_version)
+		SELECT 'bulk-' || i, 'nextflow', 'COMPLETE', 'wf.nf', 'nextflow', '1'
+		FROM generate_series(1, 65536) AS i`)
+	statuses, err := db.ListRunStatuses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(statuses) != 65536 {
+		t.Fatalf("got %d statuses, want 65536", len(statuses))
+	}
+	if state := statuses[len(statuses)-1].State; state == nil || *state != wes.COMPLETE {
+		t.Fatalf("unexpected state value: %v", state)
+	}
+}
+
+func TestPostgresMigrationsWaitForAnotherInstance(t *testing.T) {
+	admin := postgresTestDB(t).(*postgres)
+	execPostgres(t, admin, "CREATE SCHEMA turbine_migration_lock_test")
+	defer execPostgres(t, admin, "DROP SCHEMA turbine_migration_lock_test CASCADE")
+
+	cfg, err := pgx.ParseConfig(admin.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.RuntimeParams["search_path"] = "turbine_migration_lock_test"
+	migrating := stdlib.OpenDB(*cfg)
+	defer migrating.Close()
+
+	ctx := t.Context()
+	holder, err := admin.sqlDB.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if _, err := holder.ExecContext(ctx, "SELECT pg_advisory_lock($1)", lock.DefaultLockID); err != nil {
+		t.Fatal(err)
+	}
+	blocked, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := runMigrations(blocked, migrating); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected migration to wait for the other instance, got %v", err)
+	}
+	if _, err := holder.ExecContext(ctx, "SELECT pg_advisory_unlock($1)", lock.DefaultLockID); err != nil {
+		t.Fatal(err)
+	}
+	if err := runMigrations(ctx, migrating); err != nil {
+		t.Fatalf("migrate after lock released: %v", err)
+	}
+	if _, err := migrating.ExecContext(ctx, "SELECT dispatch_token FROM runs LIMIT 1"); err != nil {
+		t.Fatalf("expected both migrations to apply: %v", err)
 	}
 }

@@ -20,6 +20,8 @@ type TaskLog struct {
 	ID int `json:"id,omitempty"`
 	// Position holds the value of the "position" field.
 	Position int `json:"position,omitempty"`
+	// RunTaskLogs holds the value of the "run_task_logs" field.
+	RunTaskLogs string `json:"run_task_logs,omitempty"`
 	// TaskID holds the value of the "task_id" field.
 	TaskID string `json:"task_id,omitempty"`
 	// Name holds the value of the "name" field.
@@ -42,9 +44,8 @@ type TaskLog struct {
 	TesURI *string `json:"tes_uri,omitempty"`
 	// Edges holds the relations/edges for other nodes in the graph.
 	// The values are being populated by the TaskLogQuery when eager-loading is set.
-	Edges         TaskLogEdges `json:"edges"`
-	run_task_logs *string
-	selectValues  sql.SelectValues
+	Edges        TaskLogEdges `json:"edges"`
+	selectValues sql.SelectValues
 }
 
 // TaskLogEdges holds the relations/edges for other nodes in the graph.
@@ -76,9 +77,7 @@ func (*TaskLog) scanValues(columns []string) ([]any, error) {
 			values[i] = new([]byte)
 		case tasklog.FieldID, tasklog.FieldPosition, tasklog.FieldExitCode:
 			values[i] = new(sql.NullInt64)
-		case tasklog.FieldTaskID, tasklog.FieldName, tasklog.FieldStartTime, tasklog.FieldEndTime, tasklog.FieldStdout, tasklog.FieldStderr, tasklog.FieldTesURI:
-			values[i] = new(sql.NullString)
-		case tasklog.ForeignKeys[0]: // run_task_logs
+		case tasklog.FieldRunTaskLogs, tasklog.FieldTaskID, tasklog.FieldName, tasklog.FieldStartTime, tasklog.FieldEndTime, tasklog.FieldStdout, tasklog.FieldStderr, tasklog.FieldTesURI:
 			values[i] = new(sql.NullString)
 		default:
 			values[i] = new(sql.UnknownType)
@@ -106,6 +105,12 @@ func (_m *TaskLog) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field position", values[i])
 			} else if value.Valid {
 				_m.Position = int(value.Int64)
+			}
+		case tasklog.FieldRunTaskLogs:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field run_task_logs", values[i])
+			} else if value.Valid {
+				_m.RunTaskLogs = value.String
 			}
 		case tasklog.FieldTaskID:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -177,13 +182,6 @@ func (_m *TaskLog) assignValues(columns []string, values []any) error {
 				_m.TesURI = new(string)
 				*_m.TesURI = value.String
 			}
-		case tasklog.ForeignKeys[0]:
-			if value, ok := values[i].(*sql.NullString); !ok {
-				return fmt.Errorf("unexpected type %T for field run_task_logs", values[i])
-			} else if value.Valid {
-				_m.run_task_logs = new(string)
-				*_m.run_task_logs = value.String
-			}
 		default:
 			_m.selectValues.Set(columns[i], values[i])
 		}
@@ -227,6 +225,9 @@ func (_m *TaskLog) String() string {
 	builder.WriteString(fmt.Sprintf("id=%v, ", _m.ID))
 	builder.WriteString("position=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Position))
+	builder.WriteString(", ")
+	builder.WriteString("run_task_logs=")
+	builder.WriteString(_m.RunTaskLogs)
 	builder.WriteString(", ")
 	builder.WriteString("task_id=")
 	builder.WriteString(_m.TaskID)

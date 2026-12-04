@@ -24,7 +24,6 @@ type TaskLogQuery struct {
 	inters     []Interceptor
 	predicates []predicate.TaskLog
 	withRun    *RunQuery
-	withFKs    bool
 	// intermediate query (i.e. traversal path).
 	sql  *sql.Selector
 	path func(context.Context) (*sql.Selector, error)
@@ -370,18 +369,11 @@ func (_q *TaskLogQuery) prepareQuery(ctx context.Context) error {
 func (_q *TaskLogQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*TaskLog, error) {
 	var (
 		nodes       = []*TaskLog{}
-		withFKs     = _q.withFKs
 		_spec       = _q.querySpec()
 		loadedTypes = [1]bool{
 			_q.withRun != nil,
 		}
 	)
-	if _q.withRun != nil {
-		withFKs = true
-	}
-	if withFKs {
-		_spec.Node.Columns = append(_spec.Node.Columns, tasklog.ForeignKeys...)
-	}
 	_spec.ScanValues = func(columns []string) ([]any, error) {
 		return (*TaskLog).scanValues(nil, columns)
 	}
@@ -413,10 +405,7 @@ func (_q *TaskLogQuery) loadRun(ctx context.Context, query *RunQuery, nodes []*T
 	ids := make([]string, 0, len(nodes))
 	nodeids := make(map[string][]*TaskLog)
 	for i := range nodes {
-		if nodes[i].run_task_logs == nil {
-			continue
-		}
-		fk := *nodes[i].run_task_logs
+		fk := nodes[i].RunTaskLogs
 		if _, ok := nodeids[fk]; !ok {
 			ids = append(ids, fk)
 		}
@@ -466,6 +455,9 @@ func (_q *TaskLogQuery) querySpec() *sqlgraph.QuerySpec {
 			if fields[i] != tasklog.FieldID {
 				_spec.Node.Columns = append(_spec.Node.Columns, fields[i])
 			}
+		}
+		if _q.withRun != nil {
+			_spec.Node.AddColumnOnce(tasklog.FieldRunTaskLogs)
 		}
 	}
 	if ps := _q.predicates; len(ps) > 0 {

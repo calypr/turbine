@@ -9,6 +9,16 @@ import generated_wes "github.com/calypr/turbine/apigen/server/wes"
 // this tag. See WESServer/Watcher.submit.
 const RunIDTag = "turbine.run_id"
 
+// DispatchTokenTag identifies a single manager task submission across retries
+// of the database write and across watcher restarts.
+const DispatchTokenTag = "turbine.dispatch_token"
+
+// DispatchLookup finds a manager task after a submission with an unknown result.
+// An empty ID and nil error mean the backend has no matching task.
+type DispatchLookup interface {
+	LookupDispatch(token string) (string, error)
+}
+
 // Runner is the contract every workflow engine backend implements. A runner
 // translates a WES run into its backend's execution model and reports progress
 // back as WES states.

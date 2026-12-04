@@ -14,6 +14,8 @@ const (
 	FieldID = "id"
 	// FieldPosition holds the string denoting the position field in the database.
 	FieldPosition = "position"
+	// FieldRunTaskLogs holds the string denoting the run_task_logs field in the database.
+	FieldRunTaskLogs = "run_task_logs"
 	// FieldTaskID holds the string denoting the task_id field in the database.
 	FieldTaskID = "task_id"
 	// FieldName holds the string denoting the name field in the database.
@@ -51,6 +53,7 @@ const (
 var Columns = []string{
 	FieldID,
 	FieldPosition,
+	FieldRunTaskLogs,
 	FieldTaskID,
 	FieldName,
 	FieldCmd,
@@ -63,21 +66,10 @@ var Columns = []string{
 	FieldTesURI,
 }
 
-// ForeignKeys holds the SQL foreign-keys that are owned by the "task_logs"
-// table and are not defined as standalone fields in the schema.
-var ForeignKeys = []string{
-	"run_task_logs",
-}
-
 // ValidColumn reports if the column name is valid (part of the table columns).
 func ValidColumn(column string) bool {
 	for i := range Columns {
 		if column == Columns[i] {
-			return true
-		}
-	}
-	for i := range ForeignKeys {
-		if column == ForeignKeys[i] {
 			return true
 		}
 	}
@@ -95,6 +87,11 @@ func ByID(opts ...sql.OrderTermOption) OrderOption {
 // ByPosition orders the results by the position field.
 func ByPosition(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPosition, opts...).ToFunc()
+}
+
+// ByRunTaskLogs orders the results by the run_task_logs field.
+func ByRunTaskLogs(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRunTaskLogs, opts...).ToFunc()
 }
 
 // ByTaskID orders the results by the task_id field.

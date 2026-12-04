@@ -105,8 +105,8 @@ gen-client:
 
 .PHONY: gen-ent
 gen-ent:
-	@echo "Regenerating the ent client for the dbi Postgres schema..."; \
-	cd dbi/ent && go generate ./...; \
+	@set -e; echo "Regenerating the ent client for the dbi Postgres schema..."; \
+	cd dbi/ent; go generate ./...; \
 	echo "Generated the ent client into ./dbi/ent (schema: dbi/ent/schema)"; \
 	echo "Note: schema changes also need a goose migration in dbi/migrations - ent's auto-migration is not used.";
 

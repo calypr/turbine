@@ -112,7 +112,13 @@ func (r *NextflowRunner) Setup() error {
 // RunTask builds a single top-level TES task from a WES run request and submits
 // it to the TES server, returning the new task id.
 func (r *NextflowRunner) RunTask(task wes.RunRequest) (string, error) {
-	return r.tes.CreateTask(context.Background(), r.buildTask(task))
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return r.tes.CreateTask(ctx, r.buildTask(task))
+}
+
+func (r *NextflowRunner) LookupDispatch(token string) (string, error) {
+	return lookupTESDispatch(r.tes, token)
 }
 
 // Status reports the WES state of the TES task identified by backendID by

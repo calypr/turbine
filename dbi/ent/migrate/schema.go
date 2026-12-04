@@ -15,6 +15,8 @@ var (
 		{Name: "state", Type: field.TypeString},
 		{Name: "backend_id", Type: field.TypeString, Default: ""},
 		{Name: "output_dir", Type: field.TypeString, Default: ""},
+		{Name: "dispatch_token", Type: field.TypeString, Default: ""},
+		{Name: "dispatch_started_at", Type: field.TypeTime, Nullable: true},
 		{Name: "workflow_url", Type: field.TypeString},
 		{Name: "workflow_type", Type: field.TypeString},
 		{Name: "workflow_type_version", Type: field.TypeString},
@@ -95,9 +97,9 @@ var (
 		},
 		Indexes: []*schema.Index{
 			{
-				Name:    "tasklog_position_run_task_logs",
+				Name:    "tasklog_run_task_logs_position",
 				Unique:  true,
-				Columns: []*schema.Column{TaskLogsColumns[1], TaskLogsColumns[12]},
+				Columns: []*schema.Column{TaskLogsColumns[12], TaskLogsColumns[1]},
 			},
 		},
 	}

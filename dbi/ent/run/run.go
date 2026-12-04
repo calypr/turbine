@@ -20,6 +20,10 @@ const (
 	FieldBackendID = "backend_id"
 	// FieldOutputDir holds the string denoting the output_dir field in the database.
 	FieldOutputDir = "output_dir"
+	// FieldDispatchToken holds the string denoting the dispatch_token field in the database.
+	FieldDispatchToken = "dispatch_token"
+	// FieldDispatchStartedAt holds the string denoting the dispatch_started_at field in the database.
+	FieldDispatchStartedAt = "dispatch_started_at"
 	// FieldWorkflowURL holds the string denoting the workflow_url field in the database.
 	FieldWorkflowURL = "workflow_url"
 	// FieldWorkflowType holds the string denoting the workflow_type field in the database.
@@ -65,6 +69,8 @@ var Columns = []string{
 	FieldState,
 	FieldBackendID,
 	FieldOutputDir,
+	FieldDispatchToken,
+	FieldDispatchStartedAt,
 	FieldWorkflowURL,
 	FieldWorkflowType,
 	FieldWorkflowTypeVersion,
@@ -90,6 +96,8 @@ var (
 	DefaultBackendID string
 	// DefaultOutputDir holds the default value on creation for the "output_dir" field.
 	DefaultOutputDir string
+	// DefaultDispatchToken holds the default value on creation for the "dispatch_token" field.
+	DefaultDispatchToken string
 )
 
 // OrderOption defines the ordering options for the Run queries.
@@ -118,6 +126,16 @@ func ByBackendID(opts ...sql.OrderTermOption) OrderOption {
 // ByOutputDir orders the results by the output_dir field.
 func ByOutputDir(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldOutputDir, opts...).ToFunc()
+}
+
+// ByDispatchToken orders the results by the dispatch_token field.
+func ByDispatchToken(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDispatchToken, opts...).ToFunc()
+}
+
+// ByDispatchStartedAt orders the results by the dispatch_started_at field.
+func ByDispatchStartedAt(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldDispatchStartedAt, opts...).ToFunc()
 }
 
 // ByWorkflowURL orders the results by the workflow_url field.

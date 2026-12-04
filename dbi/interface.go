@@ -1,6 +1,8 @@
 package dbi
 
 import (
+	"time"
+
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/config"
 )
@@ -13,11 +15,13 @@ import (
 // or RunLog responses; they exist so the background watcher knows how to reach
 // the run's backend.
 type RunRecord struct {
-	ID         string
-	Request    wes.RunRequest
-	State      wes.State
-	BackendID  string
-	EngineName string
+	ID                string
+	Request           wes.RunRequest
+	State             wes.State
+	BackendID         string
+	EngineName        string
+	DispatchToken     string
+	DispatchStartedAt *time.Time
 	// OutputDir, when set, is the s3:// directory the run's published workflow
 	// outputs are expected to be copied to. It is populated by the WESServer
 	// from the S3 config at dispatch time and returned in the WES GetRunLog
@@ -48,6 +52,12 @@ type Database interface {
 	// UpdateRunState sets the WES state for id.
 	UpdateRunState(id string, state wes.State) error
 
+	// ClaimDispatch records the only dispatch attempt allowed for an initializing run.
+	ClaimDispatch(id, token string, startedAt time.Time) (bool, error)
+
+	// FailDispatch marks an unmatched dispatch as failed if it is still pending.
+	FailDispatch(id, token string) (bool, error)
+
 	// SetBackendID records the runner's backend identifier for id.
 	SetBackendID(id string, backendID string) error
 
@@ -65,6 +75,9 @@ type Database interface {
 
 	// ListAll returns every stored run.
 	ListAll() ([]RunRecord, error)
+
+	// ListRunStatuses returns the lightweight projection used by WES run listing.
+	ListRunStatuses() ([]wes.RunStatus, error)
 }
 
 // IsTerminalState reports whether a WES state is terminal, i.e. the run will

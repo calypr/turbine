@@ -3,6 +3,8 @@
 package run
 
 import (
+	"time"
+
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"github.com/calypr/turbine/dbi/ent/predicate"
@@ -81,6 +83,16 @@ func BackendID(v string) predicate.Run {
 // OutputDir applies equality check predicate on the "output_dir" field. It's identical to OutputDirEQ.
 func OutputDir(v string) predicate.Run {
 	return predicate.Run(sql.FieldEQ(FieldOutputDir, v))
+}
+
+// DispatchToken applies equality check predicate on the "dispatch_token" field. It's identical to DispatchTokenEQ.
+func DispatchToken(v string) predicate.Run {
+	return predicate.Run(sql.FieldEQ(FieldDispatchToken, v))
+}
+
+// DispatchStartedAt applies equality check predicate on the "dispatch_started_at" field. It's identical to DispatchStartedAtEQ.
+func DispatchStartedAt(v time.Time) predicate.Run {
+	return predicate.Run(sql.FieldEQ(FieldDispatchStartedAt, v))
 }
 
 // WorkflowURL applies equality check predicate on the "workflow_url" field. It's identical to WorkflowURLEQ.
@@ -366,6 +378,121 @@ func OutputDirEqualFold(v string) predicate.Run {
 // OutputDirContainsFold applies the ContainsFold predicate on the "output_dir" field.
 func OutputDirContainsFold(v string) predicate.Run {
 	return predicate.Run(sql.FieldContainsFold(FieldOutputDir, v))
+}
+
+// DispatchTokenEQ applies the EQ predicate on the "dispatch_token" field.
+func DispatchTokenEQ(v string) predicate.Run {
+	return predicate.Run(sql.FieldEQ(FieldDispatchToken, v))
+}
+
+// DispatchTokenNEQ applies the NEQ predicate on the "dispatch_token" field.
+func DispatchTokenNEQ(v string) predicate.Run {
+	return predicate.Run(sql.FieldNEQ(FieldDispatchToken, v))
+}
+
+// DispatchTokenIn applies the In predicate on the "dispatch_token" field.
+func DispatchTokenIn(vs ...string) predicate.Run {
+	return predicate.Run(sql.FieldIn(FieldDispatchToken, vs...))
+}
+
+// DispatchTokenNotIn applies the NotIn predicate on the "dispatch_token" field.
+func DispatchTokenNotIn(vs ...string) predicate.Run {
+	return predicate.Run(sql.FieldNotIn(FieldDispatchToken, vs...))
+}
+
+// DispatchTokenGT applies the GT predicate on the "dispatch_token" field.
+func DispatchTokenGT(v string) predicate.Run {
+	return predicate.Run(sql.FieldGT(FieldDispatchToken, v))
+}
+
+// DispatchTokenGTE applies the GTE predicate on the "dispatch_token" field.
+func DispatchTokenGTE(v string) predicate.Run {
+	return predicate.Run(sql.FieldGTE(FieldDispatchToken, v))
+}
+
+// DispatchTokenLT applies the LT predicate on the "dispatch_token" field.
+func DispatchTokenLT(v string) predicate.Run {
+	return predicate.Run(sql.FieldLT(FieldDispatchToken, v))
+}
+
+// DispatchTokenLTE applies the LTE predicate on the "dispatch_token" field.
+func DispatchTokenLTE(v string) predicate.Run {
+	return predicate.Run(sql.FieldLTE(FieldDispatchToken, v))
+}
+
+// DispatchTokenContains applies the Contains predicate on the "dispatch_token" field.
+func DispatchTokenContains(v string) predicate.Run {
+	return predicate.Run(sql.FieldContains(FieldDispatchToken, v))
+}
+
+// DispatchTokenHasPrefix applies the HasPrefix predicate on the "dispatch_token" field.
+func DispatchTokenHasPrefix(v string) predicate.Run {
+	return predicate.Run(sql.FieldHasPrefix(FieldDispatchToken, v))
+}
+
+// DispatchTokenHasSuffix applies the HasSuffix predicate on the "dispatch_token" field.
+func DispatchTokenHasSuffix(v string) predicate.Run {
+	return predicate.Run(sql.FieldHasSuffix(FieldDispatchToken, v))
+}
+
+// DispatchTokenEqualFold applies the EqualFold predicate on the "dispatch_token" field.
+func DispatchTokenEqualFold(v string) predicate.Run {
+	return predicate.Run(sql.FieldEqualFold(FieldDispatchToken, v))
+}
+
+// DispatchTokenContainsFold applies the ContainsFold predicate on the "dispatch_token" field.
+func DispatchTokenContainsFold(v string) predicate.Run {
+	return predicate.Run(sql.FieldContainsFold(FieldDispatchToken, v))
+}
+
+// DispatchStartedAtEQ applies the EQ predicate on the "dispatch_started_at" field.
+func DispatchStartedAtEQ(v time.Time) predicate.Run {
+	return predicate.Run(sql.FieldEQ(FieldDispatchStartedAt, v))
+}
+
+// DispatchStartedAtNEQ applies the NEQ predicate on the "dispatch_started_at" field.
+func DispatchStartedAtNEQ(v time.Time) predicate.Run {
+	return predicate.Run(sql.FieldNEQ(FieldDispatchStartedAt, v))
+}
+
+// DispatchStartedAtIn applies the In predicate on the "dispatch_started_at" field.
+func DispatchStartedAtIn(vs ...time.Time) predicate.Run {
+	return predicate.Run(sql.FieldIn(FieldDispatchStartedAt, vs...))
+}
+
+// DispatchStartedAtNotIn applies the NotIn predicate on the "dispatch_started_at" field.
+func DispatchStartedAtNotIn(vs ...time.Time) predicate.Run {
+	return predicate.Run(sql.FieldNotIn(FieldDispatchStartedAt, vs...))
+}
+
+// DispatchStartedAtGT applies the GT predicate on the "dispatch_started_at" field.
+func DispatchStartedAtGT(v time.Time) predicate.Run {
+	return predicate.Run(sql.FieldGT(FieldDispatchStartedAt, v))
+}
+
+// DispatchStartedAtGTE applies the GTE predicate on the "dispatch_started_at" field.
+func DispatchStartedAtGTE(v time.Time) predicate.Run {
+	return predicate.Run(sql.FieldGTE(FieldDispatchStartedAt, v))
+}
+
+// DispatchStartedAtLT applies the LT predicate on the "dispatch_started_at" field.
+func DispatchStartedAtLT(v time.Time) predicate.Run {
+	return predicate.Run(sql.FieldLT(FieldDispatchStartedAt, v))
+}
+
+// DispatchStartedAtLTE applies the LTE predicate on the "dispatch_started_at" field.
+func DispatchStartedAtLTE(v time.Time) predicate.Run {
+	return predicate.Run(sql.FieldLTE(FieldDispatchStartedAt, v))
+}
+
+// DispatchStartedAtIsNil applies the IsNil predicate on the "dispatch_started_at" field.
+func DispatchStartedAtIsNil() predicate.Run {
+	return predicate.Run(sql.FieldIsNull(FieldDispatchStartedAt))
+}
+
+// DispatchStartedAtNotNil applies the NotNil predicate on the "dispatch_started_at" field.
+func DispatchStartedAtNotNil() predicate.Run {
+	return predicate.Run(sql.FieldNotNull(FieldDispatchStartedAt))
 }
 
 // WorkflowURLEQ applies the EQ predicate on the "workflow_url" field.

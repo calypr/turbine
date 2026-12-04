@@ -11,7 +11,6 @@ import (
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
 	"github.com/calypr/turbine/dbi/ent/predicate"
-	"github.com/calypr/turbine/dbi/ent/run"
 	"github.com/calypr/turbine/dbi/ent/tasklog"
 )
 
@@ -228,26 +227,9 @@ func (_u *TaskLogUpdate) ClearTesURI() *TaskLogUpdate {
 	return _u
 }
 
-// SetRunID sets the "run" edge to the Run entity by ID.
-func (_u *TaskLogUpdate) SetRunID(id string) *TaskLogUpdate {
-	_u.mutation.SetRunID(id)
-	return _u
-}
-
-// SetRun sets the "run" edge to the Run entity.
-func (_u *TaskLogUpdate) SetRun(v *Run) *TaskLogUpdate {
-	return _u.SetRunID(v.ID)
-}
-
 // Mutation returns the TaskLogMutation object of the builder.
 func (_u *TaskLogUpdate) Mutation() *TaskLogMutation {
 	return _u.mutation
-}
-
-// ClearRun clears the "run" edge to the Run entity.
-func (_u *TaskLogUpdate) ClearRun() *TaskLogUpdate {
-	_u.mutation.ClearRun()
-	return _u
 }
 
 // Save executes the query and returns the number of nodes affected by the update operation.
@@ -359,35 +341,6 @@ func (_u *TaskLogUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.TesURICleared() {
 		_spec.ClearField(tasklog.FieldTesURI, field.TypeString)
-	}
-	if _u.mutation.RunCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   tasklog.RunTable,
-			Columns: []string{tasklog.RunColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(run.FieldID, field.TypeString),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RunIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   tasklog.RunTable,
-			Columns: []string{tasklog.RunColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(run.FieldID, field.TypeString),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
@@ -609,26 +562,9 @@ func (_u *TaskLogUpdateOne) ClearTesURI() *TaskLogUpdateOne {
 	return _u
 }
 
-// SetRunID sets the "run" edge to the Run entity by ID.
-func (_u *TaskLogUpdateOne) SetRunID(id string) *TaskLogUpdateOne {
-	_u.mutation.SetRunID(id)
-	return _u
-}
-
-// SetRun sets the "run" edge to the Run entity.
-func (_u *TaskLogUpdateOne) SetRun(v *Run) *TaskLogUpdateOne {
-	return _u.SetRunID(v.ID)
-}
-
 // Mutation returns the TaskLogMutation object of the builder.
 func (_u *TaskLogUpdateOne) Mutation() *TaskLogMutation {
 	return _u.mutation
-}
-
-// ClearRun clears the "run" edge to the Run entity.
-func (_u *TaskLogUpdateOne) ClearRun() *TaskLogUpdateOne {
-	_u.mutation.ClearRun()
-	return _u
 }
 
 // Where appends a list predicates to the TaskLogUpdate builder.
@@ -770,35 +706,6 @@ func (_u *TaskLogUpdateOne) sqlSave(ctx context.Context) (_node *TaskLog, err er
 	}
 	if _u.mutation.TesURICleared() {
 		_spec.ClearField(tasklog.FieldTesURI, field.TypeString)
-	}
-	if _u.mutation.RunCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   tasklog.RunTable,
-			Columns: []string{tasklog.RunColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(run.FieldID, field.TypeString),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RunIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   tasklog.RunTable,
-			Columns: []string{tasklog.RunColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(run.FieldID, field.TypeString),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
 	_node = &TaskLog{config: _u.config}
 	_spec.Assign = _node.assignValues

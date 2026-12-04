@@ -58,6 +58,11 @@ func Position(v int) predicate.TaskLog {
 	return predicate.TaskLog(sql.FieldEQ(FieldPosition, v))
 }
 
+// RunTaskLogs applies equality check predicate on the "run_task_logs" field. It's identical to RunTaskLogsEQ.
+func RunTaskLogs(v string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldEQ(FieldRunTaskLogs, v))
+}
+
 // TaskID applies equality check predicate on the "task_id" field. It's identical to TaskIDEQ.
 func TaskID(v string) predicate.TaskLog {
 	return predicate.TaskLog(sql.FieldEQ(FieldTaskID, v))
@@ -136,6 +141,71 @@ func PositionLT(v int) predicate.TaskLog {
 // PositionLTE applies the LTE predicate on the "position" field.
 func PositionLTE(v int) predicate.TaskLog {
 	return predicate.TaskLog(sql.FieldLTE(FieldPosition, v))
+}
+
+// RunTaskLogsEQ applies the EQ predicate on the "run_task_logs" field.
+func RunTaskLogsEQ(v string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldEQ(FieldRunTaskLogs, v))
+}
+
+// RunTaskLogsNEQ applies the NEQ predicate on the "run_task_logs" field.
+func RunTaskLogsNEQ(v string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldNEQ(FieldRunTaskLogs, v))
+}
+
+// RunTaskLogsIn applies the In predicate on the "run_task_logs" field.
+func RunTaskLogsIn(vs ...string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldIn(FieldRunTaskLogs, vs...))
+}
+
+// RunTaskLogsNotIn applies the NotIn predicate on the "run_task_logs" field.
+func RunTaskLogsNotIn(vs ...string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldNotIn(FieldRunTaskLogs, vs...))
+}
+
+// RunTaskLogsGT applies the GT predicate on the "run_task_logs" field.
+func RunTaskLogsGT(v string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldGT(FieldRunTaskLogs, v))
+}
+
+// RunTaskLogsGTE applies the GTE predicate on the "run_task_logs" field.
+func RunTaskLogsGTE(v string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldGTE(FieldRunTaskLogs, v))
+}
+
+// RunTaskLogsLT applies the LT predicate on the "run_task_logs" field.
+func RunTaskLogsLT(v string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldLT(FieldRunTaskLogs, v))
+}
+
+// RunTaskLogsLTE applies the LTE predicate on the "run_task_logs" field.
+func RunTaskLogsLTE(v string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldLTE(FieldRunTaskLogs, v))
+}
+
+// RunTaskLogsContains applies the Contains predicate on the "run_task_logs" field.
+func RunTaskLogsContains(v string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldContains(FieldRunTaskLogs, v))
+}
+
+// RunTaskLogsHasPrefix applies the HasPrefix predicate on the "run_task_logs" field.
+func RunTaskLogsHasPrefix(v string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldHasPrefix(FieldRunTaskLogs, v))
+}
+
+// RunTaskLogsHasSuffix applies the HasSuffix predicate on the "run_task_logs" field.
+func RunTaskLogsHasSuffix(v string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldHasSuffix(FieldRunTaskLogs, v))
+}
+
+// RunTaskLogsEqualFold applies the EqualFold predicate on the "run_task_logs" field.
+func RunTaskLogsEqualFold(v string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldEqualFold(FieldRunTaskLogs, v))
+}
+
+// RunTaskLogsContainsFold applies the ContainsFold predicate on the "run_task_logs" field.
+func RunTaskLogsContainsFold(v string) predicate.TaskLog {
+	return predicate.TaskLog(sql.FieldContainsFold(FieldRunTaskLogs, v))
 }
 
 // TaskIDEQ applies the EQ predicate on the "task_id" field.

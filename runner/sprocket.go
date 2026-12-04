@@ -234,6 +234,10 @@ func (r *SprocketRunner) renderConfig(workDir string) string {
 	return b.String()
 }
 
+func (r *SprocketRunner) LookupDispatch(token string) (string, error) {
+	return lookupTESDispatch(r.tes, token)
+}
+
 // Status reports the WES state of the TES task identified by backendID by
 // querying the runner's TES server and mapping its status to a WES state.
 func (r *SprocketRunner) Status(backendID string) (wes.State, error) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"time"
 
 	"entgo.io/ent/dialect"
 	entsql "entgo.io/ent/dialect/sql"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+	"github.com/pressly/goose/v3/lock"
 )
 
 // migrationsFS holds the versioned SQL migrations applied by Connect. Goose owns
@@ -95,7 +97,12 @@ func runMigrations(ctx context.Context, db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("dbi: migrations: %w", err)
 	}
+	locker, err := lock.NewPostgresSessionLocker()
+	if err != nil {
+		return fmt.Errorf("dbi: migration lock: %w", err)
+	}
 	provider, err := goose.NewProvider(goose.DialectPostgres, db, sfs,
+		goose.WithSessionLocker(locker),
 		// Keep goose's output out of Turbine's slog stream; failures are returned
 		// and surfaced by the caller.
 		goose.WithLogger(goose.NopLogger()),
@@ -206,6 +213,26 @@ func (p *postgres) UpdateRunState(id string, state wes.State) error {
 	}
 	err := p.client.Run.UpdateOneID(id).SetState(string(state)).Exec(context.Background())
 	return notFoundErr(err)
+}
+
+func (p *postgres) ClaimDispatch(id, token string, startedAt time.Time) (bool, error) {
+	if err := p.checkConnected(); err != nil {
+		return false, err
+	}
+	n, err := p.client.Run.Update().Where(
+		run.IDEQ(id), run.StateEQ(string(wes.INITIALIZING)), run.BackendIDEQ(""), run.DispatchTokenEQ(""),
+	).SetDispatchToken(token).SetDispatchStartedAt(startedAt).Save(context.Background())
+	return n == 1, err
+}
+
+func (p *postgres) FailDispatch(id, token string) (bool, error) {
+	if err := p.checkConnected(); err != nil {
+		return false, err
+	}
+	n, err := p.client.Run.Update().Where(
+		run.IDEQ(id), run.StateEQ(string(wes.INITIALIZING)), run.BackendIDEQ(""), run.DispatchTokenEQ(token),
+	).SetState(string(wes.SYSTEMERROR)).Save(context.Background())
+	return n == 1, err
 }
 
 // SetBackendID records the runner's backend identifier for id.
@@ -332,84 +359,119 @@ func setCreateOptional[T, R any](set func(*T) R, value *T) {
 	}
 }
 
-// GetRun returns the record for id, or an error if it does not exist.
-func (p *postgres) GetRun(id string) (RunRecord, error) {
+// snapshot keeps the run row and its log edges on the same database snapshot.
+func (p *postgres) snapshot(ctx context.Context) (*ent.Tx, error) {
 	if err := p.checkConnected(); err != nil {
+		return nil, err
+	}
+	return p.client.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+}
+
+func (p *postgres) GetRun(id string) (RunRecord, error) {
+	ctx := context.Background()
+	tx, err := p.snapshot(ctx)
+	if err != nil {
 		return RunRecord{}, err
 	}
-	rec, err := queryRuns(p.client, run.IDEQ(id)).First(context.Background())
+	defer tx.Rollback()
+
+	row, err := withLogs(tx.Run.Query().Where(run.IDEQ(id))).First(ctx)
 	if err != nil {
 		return RunRecord{}, notFoundErr(err)
 	}
-	return rec, nil
-}
-
-// ListActiveRuns returns all runs whose state is not terminal.
-func (p *postgres) ListActiveRuns() ([]RunRecord, error) {
-	if err := p.checkConnected(); err != nil {
-		return nil, err
-	}
-	return queryRuns(p.client, run.StateNotIn(terminalStates()...)).All(context.Background())
-}
-
-// ListAll returns every stored run.
-func (p *postgres) ListAll() ([]RunRecord, error) {
-	if err := p.checkConnected(); err != nil {
-		return nil, err
-	}
-	return queryRuns(p.client).All(context.Background())
-}
-
-// runQuery is a run query that yields RunRecords instead of ent entities.
-type runQuery struct {
-	q *ent.RunQuery
-}
-
-// queryRuns builds the run query used by every read: both log edges are eagerly
-// loaded (task logs ordered by position), rows are ordered by id to match the
-// in-memory impl's stable ordering, and each row is mapped into a RunRecord.
-func queryRuns(client *ent.Client, where ...predicate.Run) *runQuery {
-	q := client.Run.Query().Where(where...).
-		WithRunLog().
-		WithTaskLogs(func(q *ent.TaskLogQuery) { q.Order(ent.Asc(tasklog.FieldPosition)) }).
-		Order(ent.Asc(run.FieldID))
-	return &runQuery{q: q}
-}
-
-// First returns the first matching record.
-func (rq *runQuery) First(ctx context.Context) (RunRecord, error) {
-	row, err := rq.q.First(ctx)
-	if err != nil {
+	if err := tx.Commit(); err != nil {
 		return RunRecord{}, err
 	}
-	return runToRecord(row)
+	return runToRecord(row), nil
 }
 
-// All returns every matching record.
-func (rq *runQuery) All(ctx context.Context) ([]RunRecord, error) {
-	rows, err := rq.q.All(ctx)
+func (p *postgres) ListActiveRuns() ([]RunRecord, error) {
+	return p.listRuns(run.StateNotIn(terminalStates()...))
+}
+
+func (p *postgres) ListAll() ([]RunRecord, error) {
+	return p.listRuns()
+}
+
+const runPageSize = 1000
+
+func (p *postgres) listRuns(where ...predicate.Run) ([]RunRecord, error) {
+	ctx := context.Background()
+	tx, err := p.snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]RunRecord, 0, len(rows))
-	for _, row := range rows {
-		rec, err := runToRecord(row)
+	defer tx.Rollback()
+
+	out := make([]RunRecord, 0)
+	query := withLogs(tx.Run.Query().Where(where...))
+	for cursor := ""; ; {
+		rows, err := pageRuns(ctx, query, cursor)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, rec)
+		for _, row := range rows {
+			out = append(out, runToRecord(row))
+		}
+		if len(rows) < runPageSize {
+			break
+		}
+		cursor = rows[len(rows)-1].ID
 	}
-	return out, nil
+	return out, tx.Commit()
+}
+
+func (p *postgres) ListRunStatuses() ([]wes.RunStatus, error) {
+	ctx := context.Background()
+	tx, err := p.snapshot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	out := make([]wes.RunStatus, 0)
+	query := tx.Run.Query()
+	query.Select(run.FieldID, run.FieldState)
+	for cursor := ""; ; {
+		rows, err := pageRuns(ctx, query, cursor)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			state := wes.State(row.State)
+			out = append(out, wes.RunStatus{RunId: row.ID, State: &state})
+		}
+		if len(rows) < runPageSize {
+			break
+		}
+		cursor = rows[len(rows)-1].ID
+	}
+	return out, tx.Commit()
+}
+
+func pageRuns(ctx context.Context, query *ent.RunQuery, after string) ([]*ent.Run, error) {
+	page := query.Clone().Order(ent.Asc(run.FieldID)).Limit(runPageSize)
+	if after != "" {
+		page.Where(run.IDGT(after))
+	}
+	return page.All(ctx)
+}
+
+func withLogs(q *ent.RunQuery) *ent.RunQuery {
+	return q.WithRunLog().
+		WithTaskLogs(func(tasks *ent.TaskLogQuery) { tasks.Order(ent.Asc(tasklog.FieldPosition)) })
 }
 
 // runToRecord converts one ent row (plus its loaded edges) into a RunRecord.
-func runToRecord(r *ent.Run) (RunRecord, error) {
+func runToRecord(r *ent.Run) RunRecord {
 	rec := RunRecord{
-		ID:         r.ID,
-		State:      wes.State(r.State),
-		BackendID:  r.BackendID,
-		OutputDir:  r.OutputDir,
-		EngineName: r.EngineName,
+		ID:                r.ID,
+		State:             wes.State(r.State),
+		BackendID:         r.BackendID,
+		OutputDir:         r.OutputDir,
+		EngineName:        r.EngineName,
+		DispatchToken:     r.DispatchToken,
+		DispatchStartedAt: r.DispatchStartedAt,
 		Request: wes.RunRequest{
 			WorkflowUrl:              r.WorkflowURL,
 			WorkflowType:             r.WorkflowType,
@@ -432,7 +494,7 @@ func runToRecord(r *ent.Run) (RunRecord, error) {
 			rec.TaskLogs = append(rec.TaskLogs, toWESTaskLog(tl))
 		}
 	}
-	return rec, nil
+	return rec
 }
 
 // toWESLog maps a run_logs row onto the WES Log type.

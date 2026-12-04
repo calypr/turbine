@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
@@ -26,6 +27,10 @@ type Run struct {
 	BackendID string `json:"backend_id,omitempty"`
 	// OutputDir holds the value of the "output_dir" field.
 	OutputDir string `json:"output_dir,omitempty"`
+	// DispatchToken holds the value of the "dispatch_token" field.
+	DispatchToken string `json:"dispatch_token,omitempty"`
+	// DispatchStartedAt holds the value of the "dispatch_started_at" field.
+	DispatchStartedAt *time.Time `json:"dispatch_started_at,omitempty"`
 	// WorkflowURL holds the value of the "workflow_url" field.
 	WorkflowURL string `json:"workflow_url,omitempty"`
 	// WorkflowType holds the value of the "workflow_type" field.
@@ -86,8 +91,10 @@ func (*Run) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case run.FieldWorkflowParams, run.FieldTags, run.FieldWorkflowEngineParams:
 			values[i] = new([]byte)
-		case run.FieldID, run.FieldEngineName, run.FieldState, run.FieldBackendID, run.FieldOutputDir, run.FieldWorkflowURL, run.FieldWorkflowType, run.FieldWorkflowTypeVersion, run.FieldWorkflowEngine, run.FieldWorkflowEngineVersion:
+		case run.FieldID, run.FieldEngineName, run.FieldState, run.FieldBackendID, run.FieldOutputDir, run.FieldDispatchToken, run.FieldWorkflowURL, run.FieldWorkflowType, run.FieldWorkflowTypeVersion, run.FieldWorkflowEngine, run.FieldWorkflowEngineVersion:
 			values[i] = new(sql.NullString)
+		case run.FieldDispatchStartedAt:
+			values[i] = new(sql.NullTime)
 		default:
 			values[i] = new(sql.UnknownType)
 		}
@@ -132,6 +139,19 @@ func (_m *Run) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field output_dir", values[i])
 			} else if value.Valid {
 				_m.OutputDir = value.String
+			}
+		case run.FieldDispatchToken:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field dispatch_token", values[i])
+			} else if value.Valid {
+				_m.DispatchToken = value.String
+			}
+		case run.FieldDispatchStartedAt:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field dispatch_started_at", values[i])
+			} else if value.Valid {
+				_m.DispatchStartedAt = new(time.Time)
+				*_m.DispatchStartedAt = value.Time
 			}
 		case run.FieldWorkflowURL:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -246,6 +266,14 @@ func (_m *Run) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("output_dir=")
 	builder.WriteString(_m.OutputDir)
+	builder.WriteString(", ")
+	builder.WriteString("dispatch_token=")
+	builder.WriteString(_m.DispatchToken)
+	builder.WriteString(", ")
+	if v := _m.DispatchStartedAt; v != nil {
+		builder.WriteString("dispatch_started_at=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
 	builder.WriteString(", ")
 	builder.WriteString("workflow_url=")
 	builder.WriteString(_m.WorkflowURL)

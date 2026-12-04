@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/calypr/turbine/apigen/server/wes"
 )
@@ -102,6 +103,35 @@ func (m *memory) SetOutputDir(id string, dir string) error {
 	return nil
 }
 
+func (m *memory) ClaimDispatch(id, token string, startedAt time.Time) (bool, error) {
+	if err := m.checkConnected(); err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.runs[id]
+	if !ok || rec.State != wes.INITIALIZING || rec.BackendID != "" || rec.DispatchToken != "" {
+		return false, nil
+	}
+	rec.DispatchToken = token
+	rec.DispatchStartedAt = &startedAt
+	return true, nil
+}
+
+func (m *memory) FailDispatch(id, token string) (bool, error) {
+	if err := m.checkConnected(); err != nil {
+		return false, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.runs[id]
+	if !ok || rec.State != wes.INITIALIZING || rec.BackendID != "" || rec.DispatchToken != token {
+		return false, nil
+	}
+	rec.State = wes.SYSTEMERROR
+	return true, nil
+}
+
 // SetBackendID records the runner's backend identifier for id. It returns an
 // error if no run exists for id.
 func (m *memory) SetBackendID(id string, backendID string) error {
@@ -179,9 +209,27 @@ func (m *memory) ListAll() ([]RunRecord, error) {
 	return out, nil
 }
 
+func (m *memory) ListRunStatuses() ([]wes.RunStatus, error) {
+	if err := m.checkConnected(); err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]wes.RunStatus, 0, len(m.runs))
+	for _, rec := range m.runs {
+		state := rec.State
+		out = append(out, wes.RunStatus{RunId: rec.ID, State: &state})
+	}
+	return out, nil
+}
+
 // cloneRecord returns a deep copy of rec, detaching its request's interface
 // values (e.g. workflow_params) from the stored record.
 func cloneRecord(rec RunRecord) RunRecord {
+	if rec.DispatchStartedAt != nil {
+		startedAt := *rec.DispatchStartedAt
+		rec.DispatchStartedAt = &startedAt
+	}
 	rec.Request = cloneRunRequest(rec.Request)
 	rec.RunLog = cloneLog(rec.RunLog)
 	rec.TaskLogs = cloneTaskLogs(rec.TaskLogs)

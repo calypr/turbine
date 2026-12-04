@@ -42,6 +42,8 @@ func (Run) Fields() []ent.Field {
 		field.String("state"),
 		field.String("backend_id").Default(""),
 		field.String("output_dir").Default(""),
+		field.String("dispatch_token").Default(""),
+		field.Time("dispatch_started_at").Optional().Nillable(),
 
 		// wes.RunRequest — required scalars.
 		field.String("workflow_url"),

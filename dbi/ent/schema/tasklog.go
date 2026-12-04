@@ -21,6 +21,7 @@ type TaskLog struct {
 func (TaskLog) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int("position"),
+		field.String("run_task_logs").Immutable(),
 		field.String("task_id"),
 		field.String("name"),
 		// Pointer-typed JSON so the generated Go type is *[]string, matching
@@ -39,7 +40,7 @@ func (TaskLog) Fields() []ent.Field {
 // Edges of the TaskLog.
 func (TaskLog) Edges() []ent.Edge {
 	return []ent.Edge{
-		edge.From("run", Run.Type).Ref("task_logs").Unique().Required(),
+		edge.From("run", Run.Type).Ref("task_logs").Field("run_task_logs").Unique().Required().Immutable(),
 	}
 }
 
@@ -49,6 +50,6 @@ func (TaskLog) Indexes() []ent.Index {
 	// position"; the unique index serves that lookup and stops two rows from
 	// claiming the same array slot. The run edge contributes the run_id column.
 	return []ent.Index{
-		index.Fields("position").Edges("run").Unique(),
+		index.Fields("run_task_logs", "position").Unique(),
 	}
 }

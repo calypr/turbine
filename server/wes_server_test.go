@@ -689,3 +689,92 @@ func contains(list []string, want string) bool {
 	}
 	return false
 }
+
+type dispatchRecoveryRunner struct {
+	fakeRunner
+	token       string
+	submissions int
+}
+
+func (r *dispatchRecoveryRunner) RunTask(req generated_wes.RunRequest) (string, error) {
+	r.submissions++
+	r.token = (*req.Tags)[runner.DispatchTokenTag]
+	return r.backendID, r.runTaskErr
+}
+
+func (r *dispatchRecoveryRunner) LookupDispatch(token string) (string, error) {
+	if token != "" && token == r.token {
+		return r.backendID, nil
+	}
+	return "", nil
+}
+
+type failingBackendIDWrite struct {
+	dbi.Database
+}
+
+func (d failingBackendIDWrite) SetBackendID(string, string) error {
+	return fmt.Errorf("database write failed")
+}
+
+func TestWatcherRecoversDispatchAfterRestart(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		submitError error
+	}{
+		{name: "unrecorded backend ID"},
+		{name: "lost TES response", submitError: fmt.Errorf("TES connection dropped")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server, db := newTestServer()
+			r := &dispatchRecoveryRunner{fakeRunner: fakeRunner{
+				backendID: "tes-task-1", status: generated_wes.COMPLETE, runTaskErr: test.submitError,
+			}}
+			registerFakeEngine(server, "eng", r)
+			id, err := db.AddRun(generated_wes.RunRequest{WorkflowUrl: "wf.nf"}, "eng")
+			if err != nil {
+				t.Fatal(err)
+			}
+			server.db = failingBackendIDWrite{db}
+			watcher := NewWatcher(server)
+			defer watcher.Stop()
+			watcher.tick()
+			pending, err := db.GetRun(id)
+			if err != nil || pending.DispatchToken == "" || pending.BackendID != "" {
+				t.Fatalf("expected a persisted claim with no backend ID, got %+v, %v", pending, err)
+			}
+
+			server.db = db
+			restarted := NewWatcher(server)
+			defer restarted.Stop()
+			restarted.tick()
+			restarted.tick()
+			rec, err := db.GetRun(id)
+			if err != nil || rec.BackendID != "tes-task-1" || rec.State != generated_wes.COMPLETE || r.submissions != 1 {
+				t.Fatalf("expected one recovered submission and a completed run, got %+v, %v, submissions=%d", rec, err, r.submissions)
+			}
+		})
+	}
+}
+
+type unavailableRunStore struct {
+	dbi.Database
+}
+
+func (unavailableRunStore) GetRun(string) (dbi.RunRecord, error) {
+	return dbi.RunRecord{}, fmt.Errorf("connection refused")
+}
+
+func TestGetRunStatusDistinguishesMissingRunAndUnavailableDatabase(t *testing.T) {
+	server, db := newTestServer()
+	req := generated_wes.GetRunStatusRequestObject{RunId: "run-1"}
+	result, err := server.GetRunStatus(t.Context(), req)
+	if _, ok := result.(generated_wes.GetRunStatus404JSONResponse); !ok || err != nil {
+		t.Fatalf("unknown run: got %T, %v", result, err)
+	}
+	server.db = unavailableRunStore{db}
+	result, err = server.GetRunStatus(t.Context(), req)
+	if _, ok := result.(generated_wes.GetRunStatus500JSONResponse); !ok || err != nil {
+		t.Fatalf("unavailable database: got %T, %v", result, err)
+	}
+}
