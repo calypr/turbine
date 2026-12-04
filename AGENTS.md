@@ -42,7 +42,7 @@ to build or run Turbine itself (generated bindings are committed).
 
 - **`apigen/**/wes.gen.go` is generated.** Never hand-edit; regenerate with
   `make gen` (Docker + Redocly + `yq`; `oapi-codegen` v2.8.0). Keep it tracked.
-- **`internal/storage/postgres/internal/ent/**` is generated.** Edit the schemas
+- **`internal/storage/postgres/internal/generated/ent/**` is generated.** Edit the schemas
   in `internal/storage/postgres/schema/`, then run `make gen-ent` and keep the output
   tracked. Use `internal/storage/postgres/migrations/` for matching Goose migrations.
 - **`DEVELOP.md` §2's status table lags the code — trust the source.** The

@@ -86,7 +86,7 @@ flowchart LR
 | `runner/` | The `Runner` interface; `nextflow.go` and `sprocket.go` are the **working** engine runners; `galaxy.go` / `cromwell.go` / `snakemake.go` are stubs; `status.go` maps TES→WES states. |
 | `dbi/` | Shared database contract, run records, and storage errors. |
 | `internal/storage/` | In-memory and Postgres stores. `cmd/server` selects the backend and defaults to memory. |
-| `internal/storage/postgres/internal/ent/` | **Generated** ent client (schemas in `internal/storage/postgres/schema/`). Committed and tracked — do not hand-edit; regenerate with `make gen-ent`. |
+| `internal/storage/postgres/internal/generated/ent/` | **Generated** ent client (schemas in `internal/storage/postgres/schema/`). Committed and tracked — do not hand-edit; regenerate with `make gen-ent`. |
 | `internal/tesclient` | Minimal hand-rolled GA4GH **TES** client (`CreateTask` / `GetTask`) the engine runners use to talk to Funnel. Deliberately not generated. |
 | `config/base.go`, `default_config.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. TES and S3 have separate host and runner-container endpoint fields. |
 | `apigen/` | **Generated** OpenAPI bindings (`server/wes/wes.gen.go`, `client/wes/wes.gen.go`) + codegen configs. **Committed and tracked — do not hand-edit or gitignore.** |
@@ -275,7 +275,7 @@ source so a contributor can start immediately.
 | 4 | **Honor config in runners** — use `image`/`server`/`version`/TES/S3 config | **PARTIAL** | Nextflow and Sprocket consume their runner config plus TES/S3 settings. The three stubs ignore their `server`/`image`; `SetupRunners` has **no `Proxy` branch**, and `runner_setup.go` still sets versions with a `switch r.(type)` instead of `Runner.SetVersion`. |
 | 5 | **New runners** — Snakemake (engine); Cromwell, Galaxy (proxy) | **PARTIAL** | `runner_images/sprocket/` is complete and has a config-driven end-to-end S2/Funnel test. `runner_images/{snakemake,cromwell,galaxy}/` are still README-only stubs. |
 | 6 | **Database interface** — abstract storage for requests + job history | **DONE** | `dbi/interface.go` defines `Database`; `internal/storage/memory/store.go` is the working in-memory impl; `cmd/server` selects the backend. |
-| 7 | **Postgres backend** — implement that interface | **DONE** | `internal/storage/postgres/store.go` implements `Database` on the **ent** ORM (generated client in `internal/storage/postgres/internal/ent/`, schemas in `internal/storage/postgres/schema/`) over pgx v5, with a fully normalized schema: `runs` (one column per scalar, JSONB only for the arbitrary maps the WES spec defines), a 1:1 `run_logs` row, and one `task_logs` row per WES task (ordered by `position`). Run ids come from the `run_id_seq` Postgres sequence. DDL lives in versioned **goose** migrations (`internal/storage/postgres/migrations/`, embedded and applied on `Connect`); `make gen-ent` regenerates the client after schema changes (a new migration is also needed — ent's auto-migration is not used). `cmd/server` selects this backend when `database.postgres` is configured. `internal/storage/postgres/store_test.go` covers the contract against a real server via `TURBINE_TEST_PG_DSN` (skipped otherwise). The harness runs a Docker Postgres (`test-runner.py postgres …`) and can drive the whole end-to-end suite against it with `--database postgres`; CI runs the integration tests in the `test` job. |
+| 7 | **Postgres backend** — implement that interface | **DONE** | `internal/storage/postgres/store.go` implements `Database` on the **ent** ORM (generated client in `internal/storage/postgres/internal/generated/ent/`, schemas in `internal/storage/postgres/schema/`) over pgx v5, with a fully normalized schema: `runs` (one column per scalar, JSONB only for the arbitrary maps the WES spec defines), a 1:1 `run_logs` row, and one `task_logs` row per WES task (ordered by `position`). Run ids come from the `run_id_seq` Postgres sequence. DDL lives in versioned **goose** migrations (`internal/storage/postgres/migrations/`, embedded and applied on `Connect`); `make gen-ent` regenerates the client after schema changes (a new migration is also needed — ent's auto-migration is not used). `cmd/server` selects this backend when `database.postgres` is configured. `internal/storage/postgres/store_test.go` covers the contract against a real server via `TURBINE_TEST_PG_DSN` (skipped otherwise). The harness runs a Docker Postgres (`test-runner.py postgres …`) and can drive the whole end-to-end suite against it with `--database postgres`; CI runs the integration tests in the `test` job. |
 | 8 | **Hygiene / loose ends** | **PARTIAL** | `Makefile` references non-existent `tests/endpoints` (`test-unit` exclusion) and `scripts/run_coverage.sh` (`coverage*` targets); `internal/version` LDFLAGS target isn't in-tree (harmless no-op). |
 
 ### Priority order
@@ -593,17 +593,25 @@ make init-schemas     # git submodule update --init the GA4GH schemas
 make gen              # Docker: bundle spec with Redocly + yq patch, then gen-server + gen-client
 make gen-server       # regenerate apigen/server/wes/wes.gen.go (Fiber v3 strict) only
 make gen-client       # regenerate apigen/client/wes/wes.gen.go only
-make gen-ent          # regenerate the internal/storage/postgres/internal/ent client from internal/storage/postgres/schema/*.go
+make gen-ent          # regenerate the internal/storage/postgres/internal/generated/ent client from internal/storage/postgres/schema/*.go
 ```
 
 `make gen` requires Docker (Redocly + `mikefarah/yq` images) and the spec file; run
 `make gen AUTO_INIT_SUBMODULE=1` to auto-fetch the submodule. `oapi-codegen` is pinned
 at `v2.8.0`.
 
-Edit the ent schemas in `internal/storage/postgres/schema/`. Run
-`make gen-ent` to regenerate the client and commit the generated output.
-For a database change, add a matching Goose migration in
-`internal/storage/postgres/migrations/`.
+The Postgres backend keeps the source schema, migrations, and generated client
+in separate directories.
+
+```text
+internal/storage/postgres/
+├── schema/                 Hand-written ent schema
+├── migrations/             Versioned Goose SQL
+└── internal/generated/ent/ Generated ent client
+```
+
+Edit the Go files in `schema/`, then run `make gen-ent` and commit its output.
+For a database change, add a matching SQL migration in `migrations/`.
 
 CI runs `make gen-ent-check` to verify that generation matches the committed
 files. The Postgres integration job runs Goose and compares the ent-managed

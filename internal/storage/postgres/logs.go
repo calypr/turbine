@@ -6,10 +6,10 @@ import (
 
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/dbi"
-	"github.com/calypr/turbine/internal/storage/postgres/internal/ent"
-	"github.com/calypr/turbine/internal/storage/postgres/internal/ent/run"
-	"github.com/calypr/turbine/internal/storage/postgres/internal/ent/runlog"
-	"github.com/calypr/turbine/internal/storage/postgres/internal/ent/tasklog"
+	"github.com/calypr/turbine/internal/storage/postgres/internal/generated/ent"
+	"github.com/calypr/turbine/internal/storage/postgres/internal/generated/ent/run"
+	"github.com/calypr/turbine/internal/storage/postgres/internal/generated/ent/runlog"
+	"github.com/calypr/turbine/internal/storage/postgres/internal/generated/ent/tasklog"
 )
 
 // SetLog records the run's top-level log and per-task logs for id.

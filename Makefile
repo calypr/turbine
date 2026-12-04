@@ -110,13 +110,13 @@ gen-client:
 gen-ent:
 	@set -e; echo "Regenerating the ent client for the Postgres schema..."; \
 	go generate ./internal/storage/postgres; \
-	echo "Generated the ent client into ./internal/storage/postgres/internal/ent (schema: internal/storage/postgres/schema)"; \
+	echo "Generated the ent client into ./internal/storage/postgres/internal/generated/ent (schema: internal/storage/postgres/schema)"; \
 	echo "Note: schema changes also need a goose migration in internal/storage/postgres/migrations - ent's auto-migration is not used.";
 
 gen-ent-check: gen-ent
 	@set -e; \
-	changed=$$(git diff --name-status -- go.mod go.sum internal/storage/postgres/internal/ent); \
-	untracked=$$(git ls-files --others --exclude-standard -- internal/storage/postgres/internal/ent); \
+	changed=$$(git diff --name-status -- go.mod go.sum internal/storage/postgres/internal/generated/ent); \
+	untracked=$$(git ls-files --others --exclude-standard -- internal/storage/postgres/internal/generated/ent); \
 	if [[ -n "$$changed" || -n "$$untracked" ]]; then \
 	  echo "Ent generation changed the following files. Run make gen-ent and include its output."; \
 	  printf "%s\n" "$$changed" "$$untracked"; \

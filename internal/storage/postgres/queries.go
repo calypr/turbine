@@ -6,10 +6,10 @@ import (
 
 	"github.com/calypr/turbine/apigen/server/wes"
 	"github.com/calypr/turbine/dbi"
-	"github.com/calypr/turbine/internal/storage/postgres/internal/ent"
-	"github.com/calypr/turbine/internal/storage/postgres/internal/ent/predicate"
-	"github.com/calypr/turbine/internal/storage/postgres/internal/ent/run"
-	"github.com/calypr/turbine/internal/storage/postgres/internal/ent/tasklog"
+	"github.com/calypr/turbine/internal/storage/postgres/internal/generated/ent"
+	"github.com/calypr/turbine/internal/storage/postgres/internal/generated/ent/predicate"
+	"github.com/calypr/turbine/internal/storage/postgres/internal/generated/ent/run"
+	"github.com/calypr/turbine/internal/storage/postgres/internal/generated/ent/tasklog"
 )
 
 // snapshot keeps the run row and its log edges on the same database snapshot.
