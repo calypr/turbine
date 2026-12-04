@@ -119,6 +119,11 @@ jobs:
         run: python3 test/test-runner.py postgres stop
 
   conformance:
+    name: ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [conformance, toil-conformance]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -151,13 +156,20 @@ jobs:
         uses: docker/setup-docker-action@v5
 
       - name: Echo runner conformance
-        run: |
-          make runner-echo
-          make runner-echo-local
+        if: matrix.check == 'conformance'
+        run: make runner-echo runner-echo-local
 
-      - name: Workflow runner conformance
+      - name: Set up S2 and Funnel
         run: |
           python3 test/test-runner.py s2 ensure
           python3 test/test-runner.py funnel ensure
-          make runner-images
-          python3 test/test-runner.py test
+
+      - name: Nextflow and Sprocket conformance
+        if: matrix.check == 'conformance'
+        run: |
+          make runner-nextflow runner-sprocket
+          python3 test/test-runner.py test nextflow-checksum sprocket-checksum
+
+      - name: Toil CWL conformance
+        if: matrix.check == 'toil-conformance'
+        run: make runner-toil runner-toil-local
