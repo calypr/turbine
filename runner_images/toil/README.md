@@ -105,15 +105,12 @@ its own S3 config, independent of the job store.
 
 ## Local integration test
 
-The Toil runner uses an S3 job store shared by the manager and its TES workers.
-With stock Toil 9, connecting to S2 requires support for the bucket operations
-Toil performs when it creates that job store. The upstream Toil fix is still
-under review. [DataBiosphere/toil#5723](https://github.com/DataBiosphere/toil/pull/5723)
+The image pins Toil 9.6.0 and applies the S3 compatibility fix from the upstream
+pull request. Toil can then provision its job store against stock S2.
+[DataBiosphere/toil#5723](https://github.com/DataBiosphere/toil/pull/5723)
 
-To run the CWL fixture with a locally patched S2, set `S2_PATCH` to your patch
-when building S2, or provide a compatible S2 binary in the test harness workdir.
-The harness's default patch path is `test/patches/s2-bucket-subresource-noop.patch`.
-That file is absent from the branch.
+Prepare the local S2 and Funnel services before running the CWL fixture.
+[Quickstart setup](../../docs/quickstart.md#set-up)
 
 ```bash
 make build

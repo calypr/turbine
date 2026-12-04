@@ -71,10 +71,15 @@ ENV TOIL_APPLIANCE_SELF=${TOIL_IMAGE}
 # / `mypy_boto3_iam` at module scope in `toil.lib.aws.s3`, so those stub
 # packages are runtime requirements too. `moto` (an `aws` extra dep) is a test
 # mock and is skipped; `ec2_metadata` is only used on EC2 and imports lazily.
-RUN pip install --no-cache-dir "toil[cwl]>=9.0,<10.0" \
+RUN pip install --no-cache-dir "toil[cwl]==9.6.0" \
     && pip install --no-cache-dir "attrs" "boto3>=1.28" \
          "mypy-boto3-s3>=1.28" "mypy-boto3-iam>=1.28" \
     && pip install --no-cache-dir --no-deps "toil-batch-system-tes>=2.0,<3.0" "py-tes>=1.1,<2"
+
+# Backport the S3 compatibility fix from DataBiosphere/toil#5723 until Toil
+# ships it. These files are the 9.6.0-compatible versions from that PR.
+ADD --chmod=0644 --checksum=sha256:1de3a10414fe1ef0ecd2af99a1dcc4463c2d9108f34c9acc02712a7eac5989c3 https://raw.githubusercontent.com/kellrott/toil/2b26b1b43a1b81661af8d2dea1ffca52ab6dbee3/src/toil/lib/aws/utils.py /usr/local/lib/python3.12/site-packages/toil/lib/aws/utils.py
+ADD --chmod=0644 --checksum=sha256:413bad701a30b87654ec91c18f9e32475648dc3217a0621344928ee456bd03ab https://raw.githubusercontent.com/kellrott/toil/2b26b1b43a1b81661af8d2dea1ffca52ab6dbee3/src/toil/lib/aws/s3.py /usr/local/lib/python3.12/site-packages/toil/lib/aws/s3.py
 
 COPY entrypoint.sh /usr/local/bin/turbine-toil-entrypoint
 # sitecustomize.py is auto-imported by Python at startup; it makes the TES
