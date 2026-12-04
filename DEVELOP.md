@@ -1,46 +1,7 @@
 # Turbine — Developer Guide
 
-This is the developer/agent-oriented guide for **Turbine**: a Go 1.26 implementation
-of the [GA4GH Workflow Execution Service (WES) v1.1.0](https://ga4gh.github.io/workflow-execution-service-schemas/)
-API. It has three parts:
-
-1. [Codebase overview](#1-codebase-overview)
-2. [Major development tasks still to be done](#2-major-development-tasks-still-to-be-done)
-3. [Setup and testing with the funnel/s2 framework](#3-setup-and-testing-with-the-funnels2-framework)
-
-See the [README](README.md) for the user-facing quickstart (build, run the server,
-submit/list runs). This guide is for **contributors** — it explains how the pieces fit
-together, what is not yet built, and how to run the tests.
-
----
-
-## Current state in one paragraph
-
-Turbine is a **working WES control plane**: it serves the full WES HTTP surface
-(submit / list / status / log / cancel / service-info) over a pluggable
-`storage.Database` (in-memory or Postgres), and its CLI (`serve` / `submit` / `list` /
-`engines`) talks to it end-to-end. A submitted run is recorded, then a single
-background **watcher** dispatches it to its `runner.Runner` (`RunTask`) and polls
-the backend (`Status`) to a terminal state. The **Nextflow runner** is fully
-implemented, as is the **Sprocket runner** (WDL 1.3 via Sprocket's native TES
-backend; it renders the `sprocket.toml` + workflow params, uploads them to the
-run's S3 work dir, and declares them as TES FILE inputs — keeping the S3 secrets
-out of the logged task env; this requires an S3 output destination to be
-configured); **Snakemake, Cromwell, and Galaxy are still stubs**. The
-mature, tested pieces are the **runner images** (`echo`, `nextflow`,
-`sprocket`) and the **Funnel/S2 test harness**. The remaining work is the three stub
-runners and config-driven wiring (see
-[§2](#2-major-development-tasks-still-to-be-done)).
-
----
-
-## TES deployment examples
-
-Examples of how various workflow engines can be configured to use TES can be found under
-https://github.com/vsmalladi/tes_examples These can provide material for the development of 
-the workflow runner containers. A submodule link to this repo can be found under `runner_images/tes_examples`
-
----
+Turbine serves the GA4GH WES v1.1.0 API. See the [README](README.md) for
+installation, configuration examples, and CLI usage.
 
 ## 1. Codebase overview
 
@@ -98,25 +59,7 @@ flowchart LR
 
 ### The `Runner` interface
 
-The pluggable runner contract is intentionally small (`pkg/runner/interface.go`):
-
-```go
-type Runner interface {
-    Setup() error
-    // RunTask executes the run via the runner's backend and returns the
-    // backend's task id (e.g. the TES task id). The watcher stores it and
-    // later polls Status.
-    RunTask(task generated_wes.RunRequest) (string, error)
-    // Status reports the WES state for the run identified by backendID.
-    Status(backendID string) (generated_wes.State, error)
-    // Logs returns the run's top-level log (run_log) and its per-task logs
-    // (task_logs), identified by the manager task id + WES run id. Called by
-    // the watcher once the run reaches a terminal state.
-    Logs(backendID string, runID string) (generated_wes.Log, []generated_wes.TaskLog, error)
-    Version() string
-    SetVersion(v string)
-}
-```
+Implement the [Runner interface](pkg/runner/interface.go).
 
 - `Setup()` — run once at registration (wiring/health; Nextflow validates it has an image + TES endpoint).
 - `RunTask(task)` — execute a WES `RunRequest` via the runner's backend; returns the backend task id the watcher polls.
@@ -136,35 +79,10 @@ There are two **flavors** of runner:
 
 ### Config system (`pkg/config/base.go`)
 
-```go
-type Config struct {
-    Server   string                   `json:"server"`   // Reserved; the HTTP listener currently uses cmd/server.Port
-    Tes      TesConfig                `json:"tes"`
-    S3       S3Config                 `json:"s3"`
-    Engines  map[string]EngineConfig  `json:"engines"`
-    Database DatabaseConfig           `json:"database"` // memory | postgres (empty = in-memory fallback)
-}
-
-type TesConfig struct {
-    Endpoint       string `json:"endpoint"`        // Turbine's host/container endpoint
-    RunnerEndpoint string `json:"runner_endpoint"` // Endpoint visible inside the runner container
-}
-
-type EngineConfig struct {
-    Version   string            `json:"version"`
-    Nextflow  *NextflowConfig   `json:"nextflow"`   // { image }
-    Snakemake *SnakemakeConfig  `json:"snakemake"`  // { image }
-    Galaxy    *GalaxyConfig     `json:"galaxy"`     // { server }
-    Cromwell  *CromwellConfig   `json:"cromwell"`   // { server }
-    Sprocket  *SprocketConfig   `json:"sprocket"`   // { image }
-    Proxy     *ProxyConfig      `json:"proxy"`      // { server }
-}
-```
-
 Config is loaded from a YAML file (`--config` flag, else `$TURBINE_CONFIG`; empty ⇒
 no engines). Engine runners carry an `image`; proxy runners carry a `server` URL.
 The `database` block selects the persistence backend (`memory` or `postgres`);
-when unset, `cmd/server` falls back to `the in-memory store`. The Postgres backend
+when unset, `cmd/server` uses the in-memory store. The Postgres backend
 (`pkg/storage/postgres/store.go`) takes a `dsn`; on `Connect` it applies the versioned goose
 migrations in `pkg/storage/postgres/migrations/` (goose takes a session lock, so concurrent
 instances are safe) and opens the generated ent client over a pgx-backed pool.
@@ -176,9 +94,8 @@ database and tags the manager task with that claim. If the TES response or the
 write of the task ID fails, the watcher looks up the manager by its tag. It
 does not submit a second task for the same claim. If TES remains reachable but
 reports no matching task after the recovery window, Turbine marks the run
-`SYSTEM_ERROR`. `default_config.yaml` shows the
-nesting: each engine nests its sub-config one level deeper under its own key,
-e.g. `engines.nextflow.nextflow.image`.
+`SYSTEM_ERROR`. See `default_config.yaml` for the engine config layout, such as
+`engines.nextflow.nextflow.image`.
 
 TES and S3 each distinguish the address Turbine uses from the address a runner
 container uses. For local Docker, the host-facing endpoint is commonly
@@ -193,7 +110,9 @@ custom network's gateway).
 
 The `s3.endpoint` value is also used by Turbine's own upload client. The
 runner-facing endpoint is injected into Nextflow as `NXF_S3_ENDPOINT` and into
-Sprocket as `SPROCKET_S3_ENDPOINT`.
+Sprocket as `SPROCKET_S3_ENDPOINT`. Nextflow also derives `NXF_WORK` from the
+run’s S3 destination so nested TES tasks can reach the work directory. With
+no S3 destination, the local work directory supports single-process workflows.
 
 ### Workflow log capture
 
@@ -265,30 +184,12 @@ objects or stream log content through the WES API — the WES `run_log`
 
 ## 2. Major development tasks still to be done
 
-Status legend: **DONE** · **PARTIAL** · **NOT STARTED**. Evidence points at the
-source so a contributor can start immediately.
-
-| # | Task | Status | Evidence / where to start |
-|---|------|--------|---------------------------|
-| 1 | **WES→TES dispatch bridge** — turn `POST /ga4gh/wes/v1/runs` into a backend task and drive it to completion | **DONE** | `pkg/server/watcher.go` submits via `runner.RunTask`, stores the `BackendID`, then polls `runner.Status`; `RunWorkflow` (`pkg/server/wes_server.go`) records the run and returns the id. |
-| 2 | **Implement `Runner.RunTask`** — replace the stubs | **PARTIAL** | `pkg/runner/nextflow.go` and `pkg/runner/sprocket.go` are fully implemented (build a top-level TES task, `Status` via `GetTask` + `MapTESStatus`). `galaxy` / `cromwell` / `snakemake` return `"not implemented"` errors. |
-| 3 | **Multi-engine routing** — pick the right runner per run | **DONE** | `WESServer.engineFor` / `Watcher.engineFor` resolve the requested engine (or the sole configured one); `RunWorkflow` records the chosen `EngineName` on the run. |
-| 4 | **Honor config in runners** — use `image`/`server`/`version`/TES/S3 config | **PARTIAL** | Nextflow and Sprocket consume their runner config plus TES/S3 settings. The three stubs ignore their `server`/`image`; `SetupRunners` has **no `Proxy` branch**, and `runner_setup.go` still sets versions with a `switch r.(type)` instead of `Runner.SetVersion`. |
-| 5 | **New runners** — Snakemake (engine); Cromwell, Galaxy (proxy) | **PARTIAL** | `runner_images/sprocket/` is complete and has a config-driven end-to-end S2/Funnel test. `runner_images/{snakemake,cromwell,galaxy}/` are still README-only stubs. |
-| 6 | **Database interface** — abstract storage for requests + job history | **DONE** | `pkg/storage/interface.go` defines `Database`; `pkg/storage/memory/store.go` is the working in-memory impl; `cmd/server` selects the backend. |
-| 7 | **Postgres backend** — implement that interface | **DONE** | `pkg/storage/postgres/store.go` implements `Database` on the **ent** ORM (generated client in `pkg/storage/postgres/generated/ent/`, schemas in `pkg/storage/postgres/schema/`) over pgx v5, with a fully normalized schema: `runs` (one column per scalar, JSONB only for the arbitrary maps the WES spec defines), a 1:1 `run_logs` row, and one `task_logs` row per WES task (ordered by `position`). Run ids come from the `run_id_seq` Postgres sequence. DDL lives in versioned **goose** migrations (`pkg/storage/postgres/migrations/`, embedded and applied on `Connect`); `make gen-ent` regenerates the client after schema changes (a new migration is also needed — ent's auto-migration is not used). `cmd/server` selects this backend when `database.postgres` is configured. `pkg/storage/postgres/store_test.go` covers the contract against a real server via `TURBINE_TEST_PG_DSN` (skipped otherwise). The harness runs a Docker Postgres (`test-runner.py postgres …`) and can drive the whole end-to-end suite against it with `--database postgres`; CI runs the integration tests in the `test` job. |
-| 8 | **Hygiene / loose ends** | **PARTIAL** | `Makefile` references non-existent `tests/endpoints` (`test-unit` exclusion) and `scripts/run_coverage.sh` (`coverage*` targets). |
-
-### Priority order
-
-The dispatch path end-to-end (run → `RunTask` → `Status` → terminal) **works for
-Nextflow and Sprocket**. The remaining thread is **breadth**: **#5 implement the three stub
-runners**, and **#4 finish config wiring** (add the `Proxy` branch, have the
-proxy runners use their `server`, and switch `runner_setup.go` to
-`Runner.SetVersion`). Start
-with a stub runner as the first execution target: the **echo runner** is the
-cheapest (no TES backend) and `nextflow` is the full Funnel + S2 reference. Clean
-up **#8** opportunistically.
+- Implement the Snakemake engine runner and the Cromwell and Galaxy proxy
+  runners. Nextflow and Sprocket provide working engine references.
+- Finish config wiring in `pkg/server/runner_setup.go`. Add the proxy branch,
+  pass the configured server to proxy runners, and use `Runner.SetVersion`.
+- Repair or remove the Makefile coverage targets that reference the missing
+  `scripts/run_coverage.sh`.
 
 ### Building a new runner (from the `nextflow` template)
 
@@ -313,8 +214,8 @@ up **#8** opportunistically.
 7. **Makefile** — `runner-<engine>` (build), `runner-<engine>-local` (end-to-end),
    `runner-<engine>-clean`.
 
-Proxy runners (`cromwell`, `galaxy`) skip the TES/Funnel pieces: they forward to a
-remote REST API and map its status to WES, with no local TES/shared work dir.
+See the [TES deployment examples](https://github.com/vsmalladi/tes_examples)
+for engine configurations.
 
 ### Sprocket S3 compatibility
 
@@ -336,35 +237,8 @@ tests or a locally invoked container.
 
 ## 3. Setup and testing with the funnel/s2 framework
 
-### Prerequisites
-
-- **Go 1.26+** (module declares `go 1.26.0`), **Make**, **Git**.
-- **Docker** — required for `make gen` (codegen) and for **all runner tests**
-   (Funnel's local driver + the runner containers). Not needed to *build/run* Turbine
-   itself, since the generated bindings are committed.
-- Host tools the scripts assume: `curl` (Funnel readiness), `tar`/`git`
-   (Funnel/S2 fetch/build), `jq` optional (the echo assert falls back to `grep`).
-- Ports (host loopback, defaults): Funnel HTTP/TES `:8000`, Funnel RPC/gRPC `:9090`,
-   S2 S3 API `:9000` (optional console `:9001`), Turbine WES `:9080`.
-
-### Build and run the server
-
-```bash
-make init-schemas        # ensure the GA4GH spec submodule (or: make gen AUTO_INIT_SUBMODULE=1)
-make build               # -> ./turbine
-make serve               # go run . serve  (listens on :9080, mounts /ga4gh/wes/v1)
-# or: ./turbine serve --config default_config.yaml
-```
-
-### Unit tests
-
-```bash
-make test        # go clean -testcache; go test -v ./...   (all packages, verbose)
-make test-unit   # same, but excludes /cmd/server and /tests/endpoints
-```
-
-Both run with `CGO_ENABLED=1`. Coverage: `make coverage` / `make coverage-meaningful`
-/ `make coverage-full` (delegating to `./scripts/run_coverage.sh`).
+Use [the README quickstart](README.md#try-turbine-locally) to install dependencies
+and exercise the runner images. Run `make test` for the Go suite.
 
 ### CI checks
 
@@ -419,173 +293,42 @@ is launched locally:
 python3 test/test-runner.py --database postgres --postgres-dsn 'postgres://u:p@db:5432/turbine?sslmode=disable' test
 ```
 
-### The funnel/s2 concept (brief)
+### Runner tests
 
-Local runner testing runs the runner image against a **real** TES backend instead of
-a mock. Two background services back it:
+The harness starts Turbine, [Funnel](https://github.com/calypr/funnel), and
+[S2](https://github.com/mojatter/s2). Funnel runs natively and its local driver
+starts task containers with Docker. S2 serves the workflow inputs and outputs
+over its S3 API. Nextflow needs S2 v0.33.0 or newer for S3 directory markers.
+[Upstream fix](https://github.com/mojatter/s2/pull/531)
 
-- **Funnel** ([calypr/funnel](https://github.com/calypr/funnel)) — a GA4GH **Task
-  Execution Service (TES)** server, run **natively as a host process** (not in a
-  container) to avoid docker-in-docker. Its `local` compute driver still shells out
-  to the host `docker` CLI to run each step container — that is normal host docker,
-  not di-d. Managed by `python3 test/test-runner.py funnel` and the `make funnel*`
-  targets.
-- **S2** ([mojatter/s2](https://github.com/mojatter/s2), a MinIO-compatible S3
-  server) — lets runners exercise `s3://` inputs/outputs locally with no AWS account.
-   Managed by `python3 test/test-runner.py s2` and the `make s2-*` targets.
-
-> **Gotcha — pin S2 at v0.33.0+.** It tracks `mojatter/s2` mainline (the
-> SigV4 `Authorization` header-parsing bug that used to require a fork is fixed
-> upstream as of `mojatter/s2#204`). Older releases refused S3 "directory
-> marker" keys (an object whose key ends in `/`, e.g. the zero-byte "folder"
-> object Nextflow's `nf-amazon` S3 provider PUTs for an `s3://` work dir) with
-> `400 invalid name` — a deliberate upstream design choice (see `mojatter/s2#275`).
-> That was fixed upstream in **v0.33.0** ([`mojatter/s2#531`](https://github.com/mojatter/s2/pull/531)),
-> which accepts trailing-slash keys as directory markers. `test/test-runner.py`'s
-> `DEFAULTS["s2_commit"]` pins the version; **keep it at v0.33.0 or newer** —
-> downgrading to ≤v0.32.0 makes any S3-backed Nextflow work dir fail at session
-> init. No local patch is needed at v0.33.0.
-
-The local end-to-end harness is [`test/test-runner.py`](test/test-runner.py).
-It starts S2, Funnel, and Turbine, then runs each `test/*/test_config.yaml`
-(config-driven: `engine`, `workflow_type`, `staging`, `workflow`, `inputs`,
-`outputs`). For each config it stages the workflow and inputs into S3, submits
-the WES run, waits for `COMPLETE`, and verifies the declared outputs exist in
-the reported S3 output directory. `--list` prints the discovered configs; pass a
-name (e.g. `nextflow-checksum`) to run a single one.
-
-The checked-in cases currently cover both Nextflow and Sprocket. Install the
-Python dependencies from `test/requirements.txt`, build the relevant runner
-images, and ensure the S2 and Funnel binaries before running the harness:
+Each `test/*/test_config.yaml` describes what to stage, submit, and verify.
+After the [README setup](README.md#run-the-nextflow-smoke-test), list or run
+cases directly.
 
 ```bash
-python3 -m pip install -r test/requirements.txt
-make runner-nextflow
-make runner-sprocket
-./test/test-runner.py s2 ensure
-./test/test-runner.py funnel ensure
-make build
-make test-runner
+python3 test/test-runner.py --list
+python3 test/test-runner.py test nextflow-checksum
 ```
 
-```mermaid
-sequenceDiagram
-   participant T as test-runner.py
-    participant S2 as S2 (:9000)
-    participant F as Funnel (:8000)
-    participant R as runner container
-    T->>S2: start local S3 (S3_ENABLED=1)
-    T->>F: start Funnel (native), wait for /service-info
-   T->>R: Turbine submits runner image to Funnel
-    R->>F: submit per-step TES tasks
-    F->>R: run each step via host docker
-   R->>T: WES reaches COMPLETE
-   T->>T: verify checksum objects in S3
-```
+Use `make runner-sprocket` to build the image before running `sprocket-checksum`.
 
-Set **`S3_ENABLED=0`** to run a pure local-storage harness (no S3).
+### Inspect a live runner stack
 
-
-### Standalone Funnel / S2 / Turbine lifecycle
-
-### Running Turbine manually against a local S2 + Funnel
-
-This is the debugging loop: bring up the TES backend by hand, then point a
-real Turbine server at it and drive a run from the CLI. It is the same stack the
-runner harness uses, but you keep Turbine and the backend alive yourself so you
-can watch each side.
-
-**Ports (host loopback):** S2 S3 `:9000` (console `:9001` opt-in) · Funnel
-HTTP/TES `:8000` · Funnel gRPC `:9090` · Turbine WES `:9080`.
-
-**1. Bring up S2** (only needed for `s3://` task I/O — skip with `S3_ENABLED=0`):
+Use `launch` to keep the stack up between submissions. It prints the service
+log paths and PID directory. Use the same `--workdir` across commands if you
+override it.
 
 ```bash
- ./test/test-runner.py s2 run
+python3 test/test-runner.py launch
+python3 test/test-runner.py submit nextflow-checksum
+./turbine list
+python3 test/test-runner.py stop
 ```
 
-**2. Bring up Funnel** natively (host process; its `local` driver shells out to
-the host `docker` CLI for step containers):
-
-```bash
-./test/test-runner.py funnel run
-```
-
-Verify it answers:
-
-```bash
-curl -s http://127.0.0.1:8000/ga4gh/tes/v1/service-info   # Funnel service-info
-```
-
-**3. Point Turbine at Funnel and run it.**
-
-```bash
-./test/test-runner.py turbine run
-```
-
-**4. Submit a workflow**
-
-Submit a Nextflow Job
-```bash
-./test/test-runner.py submit nextflow-checksum
-```
-
-Submit a Sprocket Job
-```bash
-./test/test-runner.py submit sprocket-checksum
-```
-
-
-> **The TES config has two perspectives.** `tes.endpoint` is the URL Turbine
-> uses from the host to submit its top-level task. `tes.runner_endpoint`
-> becomes the `TES_ENDPOINT` handed to the runner image. On the host one is
-> commonly `127.0.0.1:8000`; inside a container it is commonly
-> `host.docker.internal:8000`. If a run appears in Funnel but nested tasks
-> cannot connect, check the runner-facing endpoint.
-
-To check the Turbine WES endpoint:
-```bash
-curl -s http://localhost:9080/ga4gh/wes/v1/service-info   # Turbine service-info
-```
-
-**5. Submit a run and watch it progress:**
-
-```bash
-./turbine submit \
-  --workflow-type CWL --workflow-type-version v1.2 \
-  --workflow-url http://127.0.0.1:8000/<path>/workflow.cwl \
-  --workflow-engine nextflow \
-  --workflow-params '{"param":"value"}'
-
-./turbine list          # poll run state
-./turbine engines       # service-info: advertised engines + versions
-```
-
-Submit returns a run id immediately; the background watcher in
-`pkg/server/watcher.go` then submits it to Funnel and polls it to a terminal state.
-Cross-check the same run on the Funnel side (`GET /ga4gh/tes/v1/tasks/<id>` on
-`:8000`) to see the backend's view.
-
-**6. Teardown** (reverse order):
-
-```bash
-# Ctrl-C the Turbine server, then:
-make funnel-clean       # stop Funnel + remove .funnel
-make s2-clean           # stop S2 + remove .s2
-```
-
-### Useful env overrides (all optional)
-
-- Runner: `RUNNER_IMAGE`, `RUNNER_NF_VERSION` (`25.10.0`),
-   `RUNNER_TEST_WORKSPACE` (`$(PWD)/.runner-test`), `RUNNER_USER` (default host
-   uid:gid), `WORKFLOW_URL`, `WORKFLOW_NAME` (`Turbine`), `ECHO_EXIT`, `ECHO_DELAY`.
-- Funnel: `FUNNEL_GET` (`fetch|build`), `FUNNEL_VERSION` (`v0.11.14`),
-   `FUNNEL_WORKDIR` (`$(PWD)/.funnel`), `FUNNEL_HOST`/`FUNNEL_HTTP_PORT`/`FUNNEL_RPC_PORT`.
-- S3/S2: `S3_ENABLED` (`1`; set `0` for pure local storage), `S2_PORT` (`9000`),
-   `S2_USER`/`S2_PASSWORD` (`s2user`/`s2pass`), `S2_BUCKET` (`funnel`),
-   `S2_REPO`/`S2_COMMIT` (mainline, pinned at v0.33.0+ — see gotcha above).
-
----
+The default ports are WES `:9080`, TES `:8000`, and S2 S3 `:9000`. For a nested
+task that cannot reach Funnel, check `tes.runner_endpoint` in the generated
+Turbine config. To run a service in the foreground, use
+`python3 test/test-runner.py <s2|funnel|turbine> run`.
 
 ## Regenerating codegen (brief)
 
@@ -626,21 +369,3 @@ to a scratch Postgres database and running:
 ```bash
 CGO_ENABLED=1 go test -run '^TestPostgresEntSchemaMatchesMigrations$' ./pkg/storage/postgres
 ```
-
----
-
-## Make target quick reference
-
-| Group | Targets |
-|-------|---------|
-| Build / install | `build` (default → `./turbine`), `install` |
-| Codegen | `init-schemas`, `gen`, `gen-server`, `gen-client`, `gen-wes-check`, `gen-ent`, `gen-ent-check` |
-| Run | `serve` |
-| Tests / coverage / docs | `test`, `test-unit`, `coverage`, `coverage-meaningful`, `coverage-full`, `docs`, `docs-serve` |
-| Plugins | `build-plugins`, `build-local-auth-plugin`, `build-gen3-auth-plugin` |
-| Runners | `runner-nextflow`, `runner-nextflow-local`, `runner-nextflow-clean`, `runner-echo`, `runner-echo-local`, `runner-echo-clean` |
-| Funnel | `funnel`, `funnel-fetch`, `funnel-build`, `funnel-run`, `funnel-version`, `funnel-clean` |
-| S2 (local S3) | `s2` (= `s2-ensure`), `s2-run`, `s2-start`, `s2-stop`, `s2-status`, `s2-clean` |
-| Release | `release-apigen`, `release-client` (+ `release-*` checks) |
-
-See [README.md](README.md) for the end-user quickstart and the roadmap list.
