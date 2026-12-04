@@ -7,7 +7,7 @@ configuration, see [Configure Turbine](configuration.md).
 
 Turbine is a single Go module (`github.com/calypr/turbine`) that builds one
 `turbine` binary. The HTTP surface is **generated** from the canonical GA4GH
-OpenAPI spec pinned in `api/wes/source.url`. The handlers use a pluggable
+OpenAPI spec pinned by the submodule under `api/wes/`. The handlers use a pluggable
 `storage.Database` (in-memory or Postgres). A background watcher dispatches
 runs to their runner and polls to completion.
 
@@ -50,7 +50,7 @@ flowchart LR
 | `pkg/client/tes/` | GA4GH TES client the runners use to submit and inspect tasks in Funnel. |
 | `pkg/client/s3/` | S3 client the Sprocket runner uses to stage workflow inputs. |
 | `pkg/config/base.go`, `configs/turbine.example.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. TES and S3 have separate host and runner-container endpoint fields. |
-| `api/wes/` | Pinned GA4GH WES schema URL and oapi-codegen configs. |
+| `api/wes/` | Pinned GA4GH WES schema submodule and oapi-codegen configs. |
 | `pkg/client/generated/wes/`, `pkg/server/generated/wes/` | Generated WES OpenAPI bindings. |
 | `pkg/client/wes/` | Constructs a WES client from a server base URL. |
 | `runner_images/` | Runner **images** (Dockerfile + entrypoint + README). `echo`, `nextflow`, and `sprocket` are complete; `snakemake`, `cromwell`, `galaxy` are README-only stubs. |
@@ -304,20 +304,23 @@ python3 test/test-runner.py --database postgres --postgres-dsn 'postgres://u:p@d
 
 ## Regenerating codegen (brief)
 
-[`api/wes/source.url`](../api/wes/source.url) pins the official GA4GH WES schema
-by commit. Redocly fetches it and resolves the external Service Info reference.
-Make passes the result to oapi-codegen over standard input. Commit the
-generated Go bindings.
+The [WES schema submodule](../api/wes/workflow-execution-service-schemas)
+pins the official GA4GH schema. Redocly reads it from the checkout and resolves
+the external Service Info reference. Make streams the result to oapi-codegen.
+Commit the generated Go bindings.
 
 ```bash
-make gen              # regenerate both WES bindings from the pinned URL
+make init-schemas     # check out the pinned WES submodule
+make gen              # regenerate both bindings from the submodule
 make gen-server       # regenerate the WES server binding
 make gen-client       # regenerate the WES client binding
 make gen-ent          # regenerate the Postgres Ent client
 ```
 
-WES generation and its CI check use Docker and network access. oapi-codegen
-is pinned at `v2.8.0`.
+WES generation uses Docker and network access to resolve the Service Info
+reference. Use `make gen AUTO_INIT_SUBMODULE=1` to initialize the submodule and
+generate in one command. CI checks out the submodule before checking the
+bindings. oapi-codegen is pinned at `v2.8.0`.
 
 The Postgres backend keeps the source schema, migrations, and generated client
 in separate directories.

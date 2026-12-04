@@ -3,6 +3,9 @@ SHELL := /bin/bash
 OAPI_CODEGEN ?= go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.8.0
 REDOCLY_IMAGE ?= redocly/cli@sha256:7c66f62d9416d49a348f50abfe573328a679ab725d5d64187bc8a0c61bc24f67
 CODEGEN_CONFIG_DIR ?= api/wes/codegen
+WES_SCHEMA_DIR := api/wes/workflow-execution-service-schemas
+WES_SCHEMA_FILE := openapi/workflow_execution_service.openapi.yaml
+AUTO_INIT_SUBMODULE ?= 0
 
 GOCACHE ?= $(PWD)/.gocache
 GOLANGCI_LINT ?= golangci-lint
@@ -26,13 +29,25 @@ build:
 install:
 	@CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go install ./...
 
+.PHONY: init-schemas
+init-schemas:
+	git submodule update --init --depth 1 -- "$(WES_SCHEMA_DIR)"
+
+$(WES_SCHEMA_DIR)/$(WES_SCHEMA_FILE):
+	@if [[ "$(AUTO_INIT_SUBMODULE)" != 1 ]]; then \
+	  echo "WES schema submodule is missing. Run make init-schemas." >&2; \
+	  exit 1; \
+	fi
+	@$(MAKE) init-schemas
+
 .PHONY: gen gen-client gen-server gen-wes-check
 gen-client: WES_BINDINGS := client
 gen-server: WES_BINDINGS := server
 gen gen-wes-check: WES_BINDINGS := client server
-gen gen-client gen-server gen-wes-check:
+gen gen-client gen-server gen-wes-check: $(WES_SCHEMA_DIR)/$(WES_SCHEMA_FILE)
 	@set -euo pipefail; \
-	schema=$$(docker run --rm "$(REDOCLY_IMAGE)" bundle "$$(cat api/wes/source.url)" --ext yaml); \
+	schema=$$(docker run --rm -v "$(CURDIR)/$(WES_SCHEMA_DIR):/schema:ro" "$(REDOCLY_IMAGE)" \
+	  bundle "/schema/$(WES_SCHEMA_FILE)" --ext yaml); \
 	mkdir -p .tmp; \
 	tmp=$$(mktemp -d "$(CURDIR)/.tmp/wes.XXXXXX"); \
 	trap 'rm -rf "$$tmp"' EXIT; \
