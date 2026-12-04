@@ -1,16 +1,9 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := build
 OAPI_CODEGEN ?= go run github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen@v2.8.0
-REDOCLY_IMAGE ?= redocly/cli:latest
-YQ_IMAGE ?= mikefarah/yq:latest
-OPENAPI_DIR ?= api/wes
+REDOCLY_IMAGE ?= redocly/cli@sha256:7c66f62d9416d49a348f50abfe573328a679ab725d5d64187bc8a0c61bc24f67
 CODEGEN_CONFIG_DIR ?= api/wes/codegen
 
-# Path to the GA4GH schemas git submodule (the canonical OpenAPI source of truth).
-SCHEMAS_SUBMODULE ?= workflow-execution-service-schemas
-OPENAPI ?= $(SCHEMAS_SUBMODULE)/openapi/workflow_execution_service.openapi.yaml
-
-AUTO_INIT_SUBMODULE ?= 0
 GOCACHE ?= $(PWD)/.gocache
 GOLANGCI_LINT ?= golangci-lint
 ACTIONLINT ?= go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
@@ -24,13 +17,6 @@ CLIENT_TAG_PREFIX ?= client
 
 OAPI_WES_FIBER_CONFIG ?= $(CODEGEN_CONFIG_DIR)/oapi-wes.yaml
 CLIENT_OAPI_WES_CONFIG ?= $(CODEGEN_CONFIG_DIR)/client-oapi-wes.yaml
-WES_SERVER_BINDINGS := pkg/server/generated/wes/wes.gen.go
-WES_CLIENT_BINDINGS := pkg/client/generated/wes/wes.gen.go
-
-
-.PHONY: init-schemas
-init-schemas:
-	@git submodule update --init --recursive --depth 1 "$(SCHEMAS_SUBMODULE)"
 
 .PHONY: build
 build:
@@ -40,81 +26,36 @@ build:
 install:
 	@CGO_ENABLED=1 GOCACHE="$(GOCACHE)" go install ./...
 
-.PHONY: gen
-gen:
+.PHONY: gen gen-client gen-server gen-wes-check
+gen-client: WES_BINDINGS := client
+gen-server: WES_BINDINGS := server
+gen gen-wes-check: WES_BINDINGS := client server
+gen gen-client gen-server gen-wes-check:
 	@set -euo pipefail; \
 	mkdir -p .tmp; \
-	spec="$(OPENAPI)"; \
-	if [[ ! -f "$$spec" ]]; then \
-		  if [[ "$(AUTO_INIT_SUBMODULE)" == "1" ]]; then \
-		    echo "OpenAPI spec '$$spec' not found. Initializing submodule..."; \
-		    git submodule update --init --recursive --depth 1 "$(SCHEMAS_SUBMODULE)"; \
-		  fi; \
-	fi; \
-	if [[ ! -f "$$spec" ]]; then \
-	  echo "ERROR: OpenAPI spec '$$spec' not found."; \
-	  echo "Run: make init-schemas"; \
-	  echo "Or: make gen AUTO_INIT_SUBMODULE=1"; \
-	  exit 1; \
-	fi; \
-	if ! command -v docker >/dev/null 2>&1; then \
-	  echo "ERROR: docker is required for 'make gen'."; \
-	  exit 1; \
-	fi; \
-	echo "Bundling canonical OpenAPI spec with Redocly..."; \
-	docker run --rm \
-	  --user "$$(id -u):$$(id -g)" \
-	  -v "$(PWD):/local" \
-	  $(REDOCLY_IMAGE) bundle /local/$$spec --output /local/.tmp/wes.base.yaml --ext yaml; \
-	mkdir -p "$(OPENAPI_DIR)"; \
-	cp .tmp/wes.base.yaml "$(OPENAPI_DIR)/openapi.yaml"; \
-	docker run --rm \
-	  --user "$$(id -u):$$(id -g)" \
-	  -v "$(PWD):/local" \
-	  $(YQ_IMAGE) eval '.components.parameters.Checksum."x-go-name" = "ChecksumParameter"' -i /local/$(OPENAPI_DIR)/openapi.yaml; \
-	echo "Bundled canonical WES OpenAPI spec into ./$(OPENAPI_DIR)/openapi.yaml"; \
-	$(MAKE) gen-server; \
-	$(MAKE) gen-client
-
-.PHONY: gen-server
-gen-server:
-	@set -euo pipefail; \
-	mkdir -p "$(dir $(WES_SERVER_BINDINGS))"; \
-	echo "Generating standard-library strict server bindings for Fiber v3 with oapi-codegen..."; \
-	$(OAPI_CODEGEN) -config "$(OAPI_WES_FIBER_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > "$(WES_SERVER_BINDINGS)"; \
-	echo "Generated Fiber v3-compatible strict server bindings into $(WES_SERVER_BINDINGS)";
-
-.PHONY: gen-client
-gen-client:
-	@set -euo pipefail; \
-	mkdir -p "$(dir $(WES_CLIENT_BINDINGS))"; \
-	if [[ ! -f "$(CLIENT_OAPI_WES_CONFIG)" ]]; then \
-	  echo "ERROR: client oapi-codegen config '$(CLIENT_OAPI_WES_CONFIG)' not found."; \
-	  exit 1; \
-	fi; \
-	echo "Generating separate client bindings with oapi-codegen..."; \
-	$(OAPI_CODEGEN) -config "$(CLIENT_OAPI_WES_CONFIG)" "$(OPENAPI_DIR)/openapi.yaml" > "$(WES_CLIENT_BINDINGS)"; \
-	echo "Generated WES client bindings into $(WES_CLIENT_BINDINGS)";
-
-.PHONY: gen-wes-check
-gen-wes-check:
-	@set -euo pipefail; \
-	if ! git ls-files --error-unmatch -- "$(WES_CLIENT_BINDINGS)" "$(WES_SERVER_BINDINGS)" >/dev/null; then \
-	  echo "Track both WES bindings after running make gen-client gen-server." >&2; \
-	  exit 1; \
-	fi; \
-	tmp=$$(mktemp -d); \
+	tmp=$$(mktemp -d "$(CURDIR)/.tmp/wes.XXXXXX"); \
 	trap 'rm -rf "$$tmp"' EXIT; \
-	$(MAKE) gen-client gen-server \
-	  WES_CLIENT_BINDINGS="$$tmp/client.gen.go" WES_SERVER_BINDINGS="$$tmp/server.gen.go"; \
-	if ! cmp -s "$(WES_CLIENT_BINDINGS)" "$$tmp/client.gen.go"; then \
-	  echo "$(WES_CLIENT_BINDINGS) is stale. Run make gen-client and commit the result." >&2; \
-	  exit 1; \
-	fi; \
-	if ! cmp -s "$(WES_SERVER_BINDINGS)" "$$tmp/server.gen.go"; then \
-	  echo "$(WES_SERVER_BINDINGS) is stale. Run make gen-server and commit the result." >&2; \
-	  exit 1; \
-	fi
+	docker run --rm --user "$$(id -u):$$(id -g)" -v "$$tmp:/bundle" "$(REDOCLY_IMAGE)" \
+	  bundle "$$(cat api/wes/source.url)" --output /bundle/openapi.yaml; \
+	for kind in $(WES_BINDINGS); do \
+	  case "$$kind" in \
+	    client) config="$(CLIENT_OAPI_WES_CONFIG)" ;; \
+	    server) config="$(OAPI_WES_FIBER_CONFIG)" ;; \
+	  esac; \
+	  $(OAPI_CODEGEN) -config "$$config" "$$tmp/openapi.yaml" > "$$tmp/$$kind.gen.go"; \
+	done; \
+	for kind in $(WES_BINDINGS); do \
+	  output="pkg/$$kind/generated/wes/wes.gen.go"; \
+	  if [[ "$@" == gen-wes-check ]]; then \
+	    if ! git ls-files --error-unmatch -- "$$output" >/dev/null || ! cmp -s "$$output" "$$tmp/$$kind.gen.go"; then \
+	      echo "$$output must be tracked and match the pinned WES schema. Run make gen-$$kind and commit the result." >&2; \
+	      exit 1; \
+	    fi; \
+	  else \
+	    mkdir -p "$$(dirname "$$output")"; \
+	    mv "$$tmp/$$kind.gen.go" "$$output"; \
+	  fi; \
+	done
 
 .PHONY: gen-ent gen-ent-check
 gen-ent:

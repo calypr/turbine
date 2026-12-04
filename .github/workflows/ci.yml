@@ -37,6 +37,9 @@ jobs:
         with:
           python-version: '3.x'
 
+      - name: Set up Docker
+        uses: docker/setup-docker-action@v5
+
       - name: Check generated bindings and runner defaults
         run: make lint-contracts
 

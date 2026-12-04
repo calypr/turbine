@@ -7,7 +7,7 @@ configuration, see [Configure Turbine](configuration.md).
 
 Turbine is a single Go module (`github.com/calypr/turbine`) that builds one
 `turbine` binary. The HTTP surface is **generated** from the canonical GA4GH
-OpenAPI spec bundled in `api/wes/openapi.yaml`. The handlers use a pluggable
+OpenAPI spec pinned in `api/wes/source.url`. The handlers use a pluggable
 `storage.Database` (in-memory or Postgres). A background watcher dispatches
 runs to their runner and polls to completion.
 
@@ -50,12 +50,11 @@ flowchart LR
 | `pkg/client/tes/` | GA4GH TES client the runners use to submit and inspect tasks in Funnel. |
 | `pkg/client/s3/` | S3 client the Sprocket runner uses to stage workflow inputs. |
 | `pkg/config/base.go`, `configs/turbine.example.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. TES and S3 have separate host and runner-container endpoint fields. |
-| `api/wes/` | Bundled WES OpenAPI spec and oapi-codegen configs. |
+| `api/wes/` | Pinned GA4GH WES schema URL and oapi-codegen configs. |
 | `pkg/client/generated/wes/`, `pkg/server/generated/wes/` | Generated WES OpenAPI bindings. |
 | `pkg/client/wes/` | Constructs a WES client from a server base URL. |
 | `runner_images/` | Runner **images** (Dockerfile + entrypoint + README). `echo`, `nextflow`, and `sprocket` are complete; `snakemake`, `cromwell`, `galaxy` are README-only stubs. |
 | `test/` | The funnel/s2 test harness (see [§3](#3-setup-and-testing-with-the-funnels2-framework)). |
-| `workflow-execution-service-schemas/` | GA4GH schemas git submodule — the OpenAPI spec source of truth for codegen. |
 
 ### The `Runner` interface
 
@@ -247,7 +246,7 @@ patch. Run `make lint`, `make lint-contracts`, `make lint-workflows`, and
 
 `make lint-contracts` checks WES and Ent generation against the tracked Go
 files and checks that the default S2 release supports Nextflow directory
-markers. It uses Python 3 and the bundled WES spec in `api/wes/`.
+markers. It uses Python 3 and Docker to check the pinned WES schema.
 
 Go lint covers unchecked errors, ineffective assignments, unused code,
 `go vet`, Staticcheck, and targeted SQL and TLS checks. Generated files are
@@ -305,23 +304,19 @@ python3 test/test-runner.py --database postgres --postgres-dsn 'postgres://u:p@d
 
 ## Regenerating codegen (brief)
 
-The WES generators read the bundled GA4GH OpenAPI spec and configuration in
-`api/wes/`. The `workflow-execution-service-schemas/` submodule supplies the
-upstream spec. [Pinned GA4GH revision](https://github.com/ga4gh/workflow-execution-service-schemas/tree/c3fb9fb7294311c7c08ac9d3fb143ab07ec67250)
-
-Regenerate the bindings with these targets and commit the output.
+[`api/wes/source.url`](../api/wes/source.url) pins the official GA4GH WES schema
+by commit. Redocly fetches it and bundles the external Service Info reference
+into a temporary file for oapi-codegen. Commit the generated Go bindings.
 
 ```bash
-make init-schemas     # git submodule update --init the GA4GH schemas
-make gen              # Docker: bundle spec with Redocly + yq patch, then gen-server + gen-client
-make gen-server       # regenerate pkg/server/generated/wes/wes.gen.go (Fiber v3 strict) only
-make gen-client       # regenerate pkg/client/generated/wes/wes.gen.go only
-make gen-ent          # regenerate the pkg/storage/postgres/generated/ent client from pkg/storage/postgres/schema/*.go
+make gen              # regenerate both WES bindings from the pinned URL
+make gen-server       # regenerate the WES server binding
+make gen-client       # regenerate the WES client binding
+make gen-ent          # regenerate the Postgres Ent client
 ```
 
-`make gen` requires Docker (Redocly + `mikefarah/yq` images) and the spec file; run
-`make gen AUTO_INIT_SUBMODULE=1` to auto-fetch the submodule. `oapi-codegen` is pinned
-at `v2.8.0`.
+WES generation and its CI check use Docker and network access. oapi-codegen
+is pinned at `v2.8.0`.
 
 The Postgres backend keeps the source schema, migrations, and generated client
 in separate directories.
