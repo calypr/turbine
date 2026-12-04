@@ -1,7 +1,7 @@
 # AGENTS.md — Turbine
 
-Read the [developer guide](DEVELOP.md) for architecture and contributor workflows
-and the [README](README.md) for the CLI and local quickstart.
+Read the [developer guide](docs/development.md) for architecture and contributor workflows
+and the [CLI guide](docs/cli.md) to build and run Turbine.
 
 ## Where to work
 
@@ -10,7 +10,7 @@ and the [README](README.md) for the CLI and local quickstart.
 | CLI | `cmd/` |
 | WES handlers and dispatch | `pkg/server/wes_server.go`, `pkg/server/watcher.go` |
 | Runner implementation | `pkg/runner/interface.go`, then `nextflow.go` and `nextflow_test.go` in the same package |
-| Runner image | `runner_images/nextflow/` and the [runner template guide](DEVELOP.md#building-a-new-runner-from-the-nextflow-template) |
+| Runner image | `runner_images/nextflow/` and the [runner template guide](docs/development.md#building-a-new-runner-from-the-nextflow-template) |
 | Persistence | `pkg/storage/interface.go` and `pkg/storage/{memory,postgres}/` |
 | Clients and config | `pkg/client/`, `pkg/config/` |
 
@@ -19,9 +19,9 @@ and the [README](README.md) for the CLI and local quickstart.
 - Use `make build` and `make test`. Set `CGO_ENABLED=1` when invoking Go directly.
 - Run `make lint-contracts` to check WES and Ent generation and the S2 default.
   Edit the schema sources and regenerate the committed bindings using the
-  [code generation guide](DEVELOP.md#regenerating-codegen-brief).
+  [code generation guide](docs/development.md#regenerating-codegen-brief).
 - Use `make runner-echo runner-echo-local` for the echo image contract and
   `make runner-nextflow-local` for the Funnel and S2 smoke test. See
-  [runner testing](DEVELOP.md#3-setup-and-testing-with-the-funnels2-framework).
+  [runner testing](docs/local-runner-tests.md).
 
 Use `/chronicle improve` to refine these instructions from real session history.
