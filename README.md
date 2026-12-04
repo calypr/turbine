@@ -124,7 +124,8 @@ workflow engine is registered. To execute workflows, start it with a config:
 ./turbine serve --config config.yaml
 ```
 
-The following example enables Nextflow:
+The following example enables Nextflow. The
+[full example](configs/turbine.example.yaml) also shows Postgres and Sprocket settings.
 
 ```yaml
 tes:

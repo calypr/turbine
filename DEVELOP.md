@@ -49,7 +49,7 @@ flowchart LR
 | `pkg/storage/postgres/generated/ent/` | **Generated** ent client (schemas in `pkg/storage/postgres/schema/`). Committed and tracked — do not hand-edit; regenerate with `make gen-ent`. |
 | `pkg/client/tes/` | GA4GH TES client the runners use to submit and inspect tasks in Funnel. |
 | `pkg/client/s3/` | S3 client the Sprocket runner uses to stage workflow inputs. |
-| `pkg/config/base.go`, `default_config.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. TES and S3 have separate host and runner-container endpoint fields. |
+| `pkg/config/base.go`, `configs/turbine.example.yaml` | Config structs (incl. `DatabaseConfig`) and the example config file. TES and S3 have separate host and runner-container endpoint fields. |
 | `api/wes/` | Bundled WES OpenAPI spec and oapi-codegen configs. |
 | `pkg/client/generated/wes/`, `pkg/server/generated/wes/` | Generated WES OpenAPI bindings. |
 | `pkg/client/wes/` | Constructs a WES client from a server base URL. |
@@ -94,7 +94,7 @@ database and tags the manager task with that claim. If the TES response or the
 write of the task ID fails, the watcher looks up the manager by its tag. It
 does not submit a second task for the same claim. If TES remains reachable but
 reports no matching task after the recovery window, Turbine marks the run
-`SYSTEM_ERROR`. See `default_config.yaml` for the engine config layout, such as
+`SYSTEM_ERROR`. See `configs/turbine.example.yaml` for the engine config layout, such as
 `engines.nextflow.nextflow.image`.
 
 TES and S3 each distinguish the address Turbine uses from the address a runner
