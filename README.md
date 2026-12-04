@@ -1,10 +1,6 @@
 # Turbine
 
 <p align="center">
-  <img src="docs/turbine-logo.png" alt="Turbine logo" width="280">
-</p>
-
-<p align="center">
   <a href="https://github.com/calypr/turbine/actions/workflows/ci.yml">
     <img src="https://img.shields.io/github/actions/workflow/status/calypr/turbine/ci.yml?branch=main&amp;label=CI&amp;logo=github" alt="CI status">
   </a>
@@ -17,6 +13,10 @@
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT">
   </a>
+</p>
+
+<p align="center">
+  <img src="docs/turbine-logo.png" alt="Turbine logo" width="280">
 </p>
 
 Turbine is a [GA4GH Workflow Execution Service (WES)
