@@ -70,9 +70,9 @@ ENV TOIL_APPLIANCE_SELF=${TOIL_IMAGE}
 # / `mypy_boto3_iam` at module scope in `toil.lib.aws.s3`, so those stub
 # packages are runtime requirements too. `moto` (an `aws` extra dep) is a test
 # mock and is skipped; `ec2_metadata` is only used on EC2 and imports lazily.
-# Pin the merged S3 compatibility fix (DataBiosphere/toil#5723) until a
-# Toil release includes it.
-ARG TOIL_REF=8546e812616cf70b7b00a0f520984af45e495446
+# Follow Toil's default branch, which includes the S3 compatibility fix
+# from DataBiosphere/toil#5723.
+ARG TOIL_REF=master
 
 # cwltool runs DockerRequirement images through udocker inside each TES worker.
 # Bundle the runtime tools at build time. Pulled layers and container files
