@@ -1,6 +1,12 @@
 name: Publish Turbine image
 
 on:
+  workflow_call:
+    secrets:
+      QUAY_USERNAME:
+        required: true
+      QUAY_ROBOT_TOKEN:
+        required: true
   workflow_run:
     workflows: [Build Turbine image]
     types: [completed]
@@ -17,27 +23,32 @@ jobs:
   publish:
     if: >-
       github.repository == 'calypr/turbine' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.path == '.github/workflows/build-turbine-image.yml' &&
-      (github.event.workflow_run.event == 'pull_request' ||
-       (github.event.workflow_run.event == 'push' &&
-        github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.head_repository.id == github.event.repository.id))
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.id == github.event.repository.id &&
+        github.actor != 'dependabot[bot]') ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.path == '.github/workflows/build-turbine-image.yml' &&
+        github.event.workflow_run.event == 'pull_request' &&
+        (github.event.workflow_run.head_repository.id != github.event.repository.id ||
+         github.event.workflow_run.actor.login == 'dependabot[bot]')))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     concurrency:
-      group: publish-turbine-image-${{ github.event.workflow_run.event == 'push' && 'main' || github.event.workflow_run.id }}
+      group: publish-turbine-image-${{ github.event_name == 'push' && 'main' || github.event.workflow_run.id || github.run_id }}
       cancel-in-progress: false
+    env:
+      SOURCE_EVENT: ${{ github.event.workflow_run.event || github.event_name }}
+      SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Select tags from GitHub metadata
         id: tags
         env:
           GH_TOKEN: ${{ github.token }}
-          SOURCE_EVENT: ${{ github.event.workflow_run.event }}
-          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
-          SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          SOURCE_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
-          SOURCE_REPO_ID: ${{ github.event.workflow_run.head_repository.id }}
+          SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch || github.event.pull_request.head.ref }}
+          SOURCE_OWNER: ${{ github.event.workflow_run.head_repository.owner.login || github.event.pull_request.head.repo.owner.login }}
+          SOURCE_REPO_ID: ${{ github.event.workflow_run.head_repository.id || github.event.pull_request.head.repo.id }}
         run: |
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -58,10 +69,10 @@ jobs:
         if: steps.tags.outputs.list != ''
         uses: actions/download-artifact@v5
         with:
-          name: turbine-image-${{ github.event.workflow_run.run_attempt }}
+          name: turbine-image
           path: ${{ runner.temp }}/turbine-image
           github-token: ${{ github.token }}
-          run-id: ${{ github.event.workflow_run.id }}
+          run-id: ${{ github.event.workflow_run.id || github.run_id }}
 
       - name: Install Skopeo
         if: steps.tags.outputs.list != ''
@@ -75,13 +86,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
           QUAY_ROBOT_TOKEN: ${{ secrets.QUAY_ROBOT_TOKEN }}
-          SOURCE_EVENT: ${{ github.event.workflow_run.event }}
-          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
           TAGS: ${{ steps.tags.outputs.list }}
         run: |
           set -euo pipefail
           archive="$RUNNER_TEMP/turbine-image/turbine.tar"
           [[ -f "$archive" && ! -L "$archive" ]]
+          if [[ -z "$QUAY_USERNAME" || -z "$QUAY_ROBOT_TOKEN" ]]; then
+            echo "::error::QUAY_USERNAME and QUAY_ROBOT_TOKEN must be set for this publish job"
+            exit 1
+          fi
           auth_dir=$(mktemp -d)
           trap 'rm -rf "$auth_dir"' EXIT
           auth_file="$auth_dir/auth.json"

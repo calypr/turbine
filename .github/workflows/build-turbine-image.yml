@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-turbine-image-${{ github.event.pull_request.number || github.ref }}
+  group: build-turbine-image-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -41,7 +41,24 @@ jobs:
       - name: Upload the image
         uses: actions/upload-artifact@v4
         with:
-          name: turbine-image-${{ github.run_attempt }}
+          name: turbine-image
+          overwrite: true
           path: ${{ runner.temp }}/turbine.tar
           if-no-files-found: error
           retention-days: 3
+
+  publish:
+    needs: build
+    if: >-
+      github.repository == 'calypr/turbine' &&
+      (github.event_name == 'push' ||
+       (github.event.pull_request.head.repo.id == github.event.repository.id &&
+        github.actor != 'dependabot[bot]'))
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/publish-turbine-image.yml
+    secrets:
+      QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+      QUAY_ROBOT_TOKEN: ${{ secrets.QUAY_ROBOT_TOKEN }}
