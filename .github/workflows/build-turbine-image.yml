@@ -1,0 +1,64 @@
+name: Build Turbine image
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-turbine-image-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Build the Turbine image
+        run: docker build --tag turbine:build .
+
+      - name: Smoke test the Turbine server
+        run: |
+          set -euo pipefail
+          container=$(docker run -d --rm --publish 127.0.0.1::9080 turbine:build)
+          trap 'docker logs "$container"; docker stop "$container" >/dev/null 2>&1 || true' EXIT
+          address=$(docker port "$container" 9080/tcp)
+          curl --fail --retry 10 --retry-all-errors --retry-delay 1 \
+            "http://$address/ga4gh/wes/v1/service-info"
+
+      - name: Export the image
+        run: docker save --output "$RUNNER_TEMP/turbine.tar" turbine:build
+
+      - name: Upload the image
+        uses: actions/upload-artifact@v4
+        with:
+          name: turbine-image
+          overwrite: true
+          path: ${{ runner.temp }}/turbine.tar
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    if: >-
+      github.repository == 'calypr/turbine' &&
+      (github.event_name == 'push' ||
+       (github.event.pull_request.head.repo.id == github.event.repository.id &&
+        github.actor != 'dependabot[bot]'))
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/publish-turbine-image.yml
+    secrets:
+      QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+      QUAY_ROBOT_TOKEN: ${{ secrets.QUAY_ROBOT_TOKEN }}

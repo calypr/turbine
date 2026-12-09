@@ -12,6 +12,17 @@ Without a config file, it stores runs in memory and starts without any workflow
 engines. To submit workflows, configure at least one engine and a TES backend.
 [Configure Turbine](configuration.md)
 
+## Run Turbine in Docker
+
+```bash
+docker run --rm -p 9080:9080 quay.io/calypr/turbine:latest
+```
+
+The `latest` tag tracks successful builds from `main`. Pull request images
+use `pr-<number>-<commit>` tags. Find the published tag in the
+`Publish Turbine image` workflow log.
+[Quay image tags](https://quay.io/repository/calypr/turbine?tab=tags)
+
 ## Submit and track a workflow
 
 Check which engines the server advertises.
