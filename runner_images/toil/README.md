@@ -102,8 +102,10 @@ its own S3 configuration when a TES output destination is declared.
 
 ## Local integration test
 
-The image pins Toil 9.6.0 and applies the S3 compatibility fix from the upstream
-pull request. Toil can then provision its job store against stock S2.
+The image installs Toil at the upstream merge commit for the S3 compatibility
+fix. The `toil-conformance` CI job and the local test both check that Toil can
+provision its job store against stock S2 and run the packed CWL fixture through
+Funnel.
 [DataBiosphere/toil#5723](https://github.com/DataBiosphere/toil/pull/5723)
 
 Prepare the local S2 and Funnel services before running the CWL fixture.
