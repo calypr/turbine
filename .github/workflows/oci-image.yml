@@ -78,27 +78,23 @@ env:
 jobs:
   build:
     name: ${{ inputs.image }} (${{ matrix.platform }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.platform == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 30
     outputs:
       local_tags: ${{ steps.plan.outputs.local_tags }}
     strategy:
       fail-fast: false
       matrix:
-        # One entry per platform; the runner label follows the platform so the
-        # image is built natively instead of under emulation.
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-latest
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+        platform: ${{ fromJSON(inputs.platforms) }}
     steps:
       - name: Select the requested platforms
         id: plan
         env:
           PLATFORMS: ${{ inputs.platforms }}
+          PLATFORM: ${{ matrix.platform }}
           IMAGE: ${{ inputs.image }}
           REGISTRY: ${{ env.REGISTRY }}
+          BUILD_ARGS: ${{ inputs.build_args }}
         run: |
           set -euo pipefail
           if ! jq -e --arg platform "$PLATFORM" \
@@ -107,8 +103,19 @@ jobs:
             echo "::error::platform $PLATFORM is not in the requested platforms $PLATFORMS"
             exit 1
           fi
+          if [[ "$PLATFORM" != linux/amd64 && "$PLATFORM" != linux/arm64 ]]; then
+            echo "::error::unsupported platform $PLATFORM"
+            exit 1
+          fi
           local_tag="$REGISTRY/$IMAGE:build-$GITHUB_RUN_ID"
           printf 'local_tags=%s\n' "$(jq -cn --arg tag "$local_tag" '[$tag]')" >> "$GITHUB_OUTPUT"
+          build_args=$(jq -r 'if type == "object" then to_entries[] | "\(.key)=\(.value)" else error("build_args must be an object") end' <<< "$BUILD_ARGS")
+          delimiter=$(cat /proc/sys/kernel/random/uuid)
+          {
+            echo "build_args<<$delimiter"
+            printf '%s\n' "$build_args"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Check out source
         uses: actions/checkout@v6
@@ -133,25 +140,22 @@ jobs:
         with:
           context: ${{ inputs.context }}
           file: ${{ inputs.context }}/${{ inputs.dockerfile }}
-          platforms: ${{ inputs.platforms }}
+          platforms: ${{ matrix.platform }}
           push: ${{ inputs.push }}
-          # Tags are passed only when pushing so a local build never carries a
-          # publishable reference.
-          tags: ${{ inputs.push && join(fromJson(inputs.tags), ',') || '' }}
-          build-args: ${{ inputs.build_args }}
-          # The local tag lets the smoke test and artifact export run the image
-          # this job just built. Attestations are disabled because they would
-          # make the docker load and docker-archive export fail.
-          load: ${{ !inputs.push && matrix.platform == 'linux/amd64' }}
+          tags: ${{ inputs.push && join(fromJson(inputs.tags), ',') || fromJson(steps.plan.outputs.local_tags)[0] }}
+          build-args: ${{ steps.plan.outputs.build_args }}
+          # Load the amd64 image for local builds, smoke tests, and exports.
+          # Attestations would make docker load and docker-archive export fail.
+          load: ${{ matrix.platform == 'linux/amd64' && (!inputs.push || inputs.smoke || inputs.export_artifact) }}
           provenance: false
           sbom: false
           cache-from: type=gha,scope=${{ inputs.image }}-${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=${{ inputs.image }}-${{ matrix.platform }}
 
       - name: Smoke test the built image
-        if: ${{ inputs.smoke }}
+        if: ${{ success() && inputs.smoke && matrix.platform == 'linux/amd64' }}
         env:
-          BUILT_IMAGE: ${{ fromJson(steps.plan.outputs.local_tags)[0] }}
+          BUILT_IMAGE: ${{ inputs.push && fromJSON(inputs.tags)[0] || fromJSON(steps.plan.outputs.local_tags)[0] }}
           SMOKE_COMMAND: ${{ inputs.smoke_command }}
         run: |
           set -euo pipefail
@@ -160,9 +164,9 @@ jobs:
           bash -c "$SMOKE_COMMAND"
 
       - name: Export the image
-        if: ${{ inputs.export_artifact }}
+        if: ${{ success() && inputs.export_artifact && matrix.platform == 'linux/amd64' }}
         env:
-          BUILT_IMAGE: ${{ fromJson(steps.plan.outputs.local_tags)[0] }}
+          BUILT_IMAGE: ${{ inputs.push && fromJSON(inputs.tags)[0] || fromJSON(steps.plan.outputs.local_tags)[0] }}
           IMAGE_NAME: ${{ inputs.image }}
         run: |
           set -euo pipefail
@@ -170,7 +174,7 @@ jobs:
           docker save --output "$RUNNER_TEMP/$IMAGE_NAME.tar" "$BUILT_IMAGE"
 
       - name: Upload the image
-        if: ${{ inputs.export_artifact }}
+        if: ${{ inputs.export_artifact && matrix.platform == 'linux/amd64' }}
         uses: actions/upload-artifact@v4
         with:
           name: ${{ inputs.image }}-image
