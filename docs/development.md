@@ -253,6 +253,44 @@ Go lint covers unchecked errors, ineffective assignments, unused code,
 excluded from lint. The unit tests, Postgres integration tests, and workflow
 runner conformance run alongside these checks.
 
+### Runner image CI and Quay publishing
+
+`.github/workflows/runner-images.yml` builds the Nextflow, Sprocket, and Toil
+runner images for pull requests targeting `main`. PR builds validate the
+Dockerfiles without pushing or requiring Quay credentials. Nextflow is built
+for `linux/amd64` only because its pinned upstream base image does not publish
+an ARM64 manifest; Sprocket and Toil are built for both `linux/amd64` and
+`linux/arm64` on native GitHub-hosted runners.
+
+A push to `main` runs the same image matrix and publishes to Quay. Each image
+gets an immutable `sha-<12-character commit>` tag and a `latest` tag. The
+Sprocket and Toil `latest` tags are combined multi-architecture manifests;
+Nextflow's `latest` tag contains its AMD64 image. The workflow uses these
+repository settings:
+
+- **Variable:** `QUAY_ROBOT_USERNAME`, set to the Quay robot account username in
+  the form `calypr+<robot-name>`.
+- **Secret:** `QUAY_ROBOT_TOKEN`, containing that robot account's token.
+- The robot account must have write access to
+  `quay.io/calypr/turbine-nextflow`,
+  `quay.io/calypr/turbine-sprocket`, and
+  `quay.io/calypr/turbine-toil`.
+
+Create or rotate the credentials in the Quay organization's **Robot Accounts**
+view, then add them in GitHub under **Settings → Secrets and variables →
+Actions**. Do not commit the token or use a personal account credential.
+
+After a successful `main` build, consume an image with:
+
+```bash
+docker pull quay.io/calypr/turbine-nextflow:latest
+docker pull quay.io/calypr/turbine-sprocket:latest
+docker pull quay.io/calypr/turbine-toil:latest
+```
+
+Use a `sha-<commit>` tag to run the exact image produced by a particular main
+commit. The PR workflow remains build-only; it never updates these tags.
+
 ### Merging into main
 
 Merge through a pull request after `quality`, `vulnerabilities`, `test`,
