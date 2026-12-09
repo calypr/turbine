@@ -1,0 +1,180 @@
+name: Build OCI image
+
+# Reusable image build for every Turbine image published to Quay (the server
+# image and the runner images). Callers compute tags; this workflow builds the
+# requested platforms on native runners, optionally pushes them, optionally runs
+# a smoke test against the built amd64 image, and optionally exports the built
+# image as a docker-archive artifact for a separate publish workflow.
+#
+# Credentials (used only when push is true): the secrets QUAY_USERNAME
+# (the robot account username) and QUAY_ROBOT_TOKEN.
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Image name under quay.io/calypr, e.g. turbine or turbine-nextflow.
+        required: true
+        type: string
+      context:
+        description: Build context directory.
+        required: true
+        type: string
+      dockerfile:
+        description: Dockerfile path relative to the build context.
+        required: false
+        default: Dockerfile
+        type: string
+      platforms:
+        description: JSON array of linux/<arch> platforms to build.
+        required: true
+        type: string
+      build_args:
+        description: JSON object of Dockerfile build arguments.
+        required: false
+        default: '{}'
+        type: string
+      tags:
+        description: JSON array of full tags to push when push is true.
+        required: false
+        default: '[]'
+        type: string
+      push:
+        description: Push the built images to Quay.
+        required: false
+        default: false
+        type: boolean
+      smoke:
+        description: Run smoke_command against the built amd64 image.
+        required: false
+        default: false
+        type: boolean
+      smoke_command:
+        description: Bash snippet run when smoke is true, with BUILT_IMAGE set.
+        required: false
+        default: ''
+        type: string
+      export_artifact:
+        description: Upload the built amd64 image as a docker-archive artifact.
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      QUAY_USERNAME:
+        required: false
+      QUAY_ROBOT_TOKEN:
+        required: false
+    outputs:
+      local_tags:
+        description: JSON array of local-only tags built in this run.
+        value: ${{ jobs.build.outputs.local_tags }}
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: quay.io/calypr
+
+jobs:
+  build:
+    name: ${{ inputs.image }} (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    outputs:
+      local_tags: ${{ steps.plan.outputs.local_tags }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # One entry per platform; the runner label follows the platform so the
+        # image is built natively instead of under emulation.
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Select the requested platforms
+        id: plan
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+          IMAGE: ${{ inputs.image }}
+          REGISTRY: ${{ env.REGISTRY }}
+        run: |
+          set -euo pipefail
+          if ! jq -e --arg platform "$PLATFORM" \
+            'type == "array" and length > 0 and all(type == "string") and index($platform)' \
+            <<< "$PLATFORMS" >/dev/null; then
+            echo "::error::platform $PLATFORM is not in the requested platforms $PLATFORMS"
+            exit 1
+          fi
+          local_tag="$REGISTRY/$IMAGE:build-$GITHUB_RUN_ID"
+          printf 'local_tags=%s\n' "$(jq -cn --arg tag "$local_tag" '[$tag]')" >> "$GITHUB_OUTPUT"
+
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Quay
+        if: ${{ inputs.push }}
+        uses: docker/login-action@v4
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_USERNAME }}
+          password: ${{ secrets.QUAY_ROBOT_TOKEN }}
+
+      - name: Build image
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.context }}/${{ inputs.dockerfile }}
+          platforms: ${{ inputs.platforms }}
+          push: ${{ inputs.push }}
+          # Tags are passed only when pushing so a local build never carries a
+          # publishable reference.
+          tags: ${{ inputs.push && join(fromJson(inputs.tags), ',') || '' }}
+          build-args: ${{ inputs.build_args }}
+          # The local tag lets the smoke test and artifact export run the image
+          # this job just built. Attestations are disabled because they would
+          # make the docker load and docker-archive export fail.
+          load: ${{ !inputs.push && matrix.platform == 'linux/amd64' }}
+          provenance: false
+          sbom: false
+          cache-from: type=gha,scope=${{ inputs.image }}-${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ inputs.image }}-${{ matrix.platform }}
+
+      - name: Smoke test the built image
+        if: ${{ inputs.smoke }}
+        env:
+          BUILT_IMAGE: ${{ fromJson(steps.plan.outputs.local_tags)[0] }}
+          SMOKE_COMMAND: ${{ inputs.smoke_command }}
+        run: |
+          set -euo pipefail
+          [[ -n "$SMOKE_COMMAND" ]] || { echo "::error::smoke is set but smoke_command is empty"; exit 1; }
+          docker image inspect "$BUILT_IMAGE" >/dev/null
+          bash -c "$SMOKE_COMMAND"
+
+      - name: Export the image
+        if: ${{ inputs.export_artifact }}
+        env:
+          BUILT_IMAGE: ${{ fromJson(steps.plan.outputs.local_tags)[0] }}
+          IMAGE_NAME: ${{ inputs.image }}
+        run: |
+          set -euo pipefail
+          docker image inspect "$BUILT_IMAGE" >/dev/null
+          docker save --output "$RUNNER_TEMP/$IMAGE_NAME.tar" "$BUILT_IMAGE"
+
+      - name: Upload the image
+        if: ${{ inputs.export_artifact }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.image }}-image
+          overwrite: true
+          path: ${{ runner.temp }}/${{ inputs.image }}.tar
+          if-no-files-found: error
+          retention-days: 3

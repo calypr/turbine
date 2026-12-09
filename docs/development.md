@@ -255,6 +255,13 @@ runner conformance run alongside these checks.
 
 ### Runner image CI and Quay publishing
 
+All four published images — the Turbine server image (`turbine`) and the
+runner images — are built through the shared reusable workflow
+`.github/workflows/oci-image.yml`. `.github/workflows/build-turbine-image.yml`
+and `.github/workflows/runner-images.yml` are thin callers that compute tags
+and smoke tests; `oci-image.yml` builds each requested platform natively, runs
+the optional smoke test, and pushes only when the caller asks it to.
+
 `.github/workflows/runner-images.yml` builds the Nextflow, Sprocket, and Toil
 runner images for pull requests targeting `main`. PR builds validate the
 Dockerfiles without pushing or requiring Quay credentials. Nextflow is built
@@ -263,18 +270,25 @@ an ARM64 manifest; Sprocket and Toil are built for both `linux/amd64` and
 `linux/arm64` on native GitHub-hosted runners.
 
 A push to `main` runs the same image matrix and publishes to Quay. Each image
-gets an immutable `sha-<12-character commit>` tag and a `latest` tag. The
-Sprocket and Toil `latest` tags are combined multi-architecture manifests;
-Nextflow's `latest` tag contains its AMD64 image. The workflow uses these
-repository settings:
+gets an immutable `sha-<full commit SHA>` tag and a `latest` tag. The Sprocket
+and Toil `latest` tags are combined multi-architecture manifests; Nextflow's
+`latest` tag contains its AMD64 image. Every image published from `main`
+(the server image included) moves its `latest` tag, so a squash-merged pull
+request updates `latest` too. The workflow uses these repository settings:
 
-- **Variable:** `QUAY_ROBOT_USERNAME`, set to the Quay robot account username in
+- **Secret:** `QUAY_USERNAME`, set to the Quay robot account username in
   the form `calypr+<robot-name>`.
 - **Secret:** `QUAY_ROBOT_TOKEN`, containing that robot account's token.
-- The robot account must have write access to
+- The robot account must have write access to `quay.io/calypr/turbine`,
   `quay.io/calypr/turbine-nextflow`,
   `quay.io/calypr/turbine-sprocket`, and
   `quay.io/calypr/turbine-toil`.
+
+Pull requests from forks (and dependabot pull requests) cannot push to Quay, so
+the Turbine image build exports the built image as an artifact and
+`.github/workflows/publish-turbine-image.yml`, triggered by `workflow_run`,
+copies it to `quay.io/calypr/turbine` under a `pr-<number>-<sha>` tag from a
+job that holds the credentials. Runner-image pull requests stay build-only.
 
 Create or rotate the credentials in the Quay organization's **Robot Accounts**
 view, then add them in GitHub under **Settings → Secrets and variables →
