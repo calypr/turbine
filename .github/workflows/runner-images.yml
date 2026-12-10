@@ -52,7 +52,7 @@ jobs:
               | [ $names[] as $name
                   | $platforms[] as $platform
                   | select($name != "turbine-nextflow" or $platform == "linux/amd64")
-                  | $registry + "/" + $name + ":" + $platform + "-sha-" + $sha ]')
+                  | $registry + "/" + $name + ":" + ($platform | gsub("/"; "-")) + "-sha-" + $sha ]')
           fi
 
           matrix=$(jq -cn \
@@ -70,7 +70,7 @@ jobs:
                 platform: $platform,
                 push: $push,
                 tags: [$sha_tags[]
-                  | select(startswith($registry + "/turbine-" + $image + ":" + $platform + "-sha-"))],
+                  | select(startswith($registry + "/turbine-" + $image + ":" + ($platform | gsub("/"; "-")) + "-sha-"))],
                 build_args: $build_args
               };
             {
@@ -164,7 +164,7 @@ jobs:
           # per tag rolls them up (Nextflow only has amd64).
           sources=()
           for platform in linux/amd64 linux/arm64; do
-            ref="$image:$platform-sha-$SOURCE_SHA"
+            ref="$image:${platform//\//-}-sha-$SOURCE_SHA"
             if docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
               sources+=("$ref")
             fi
