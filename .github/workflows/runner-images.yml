@@ -1,0 +1,181 @@
+name: Runner images
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: quay.io/calypr
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Prepare image matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - name: Generate build matrix
+        id: matrix
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_SHA_VALUE: ${{ github.sha }}
+          REGISTRY: ${{ env.REGISTRY }}
+        run: |
+          set -euo pipefail
+
+          # One matrix definition for both events. Pull requests only validate
+          # the Dockerfiles (no push, no tags); pushes to main publish an
+          # immutable sha tag per platform.
+          push=false
+          sha_tags='[]'
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            push=true
+            # One tag per (image, platform) built by the matrix; the publish
+            # job rolls these up into sha/latest manifest lists.
+            sha_tags=$(jq -cn --arg registry "$REGISTRY" --arg sha "$GITHUB_SHA_VALUE" '
+              ["turbine-nextflow", "turbine-sprocket", "turbine-toil"] as $names
+              | ["linux/amd64", "linux/arm64"] as $platforms
+              | [ $names[] as $name
+                  | $platforms[] as $platform
+                  | select($name != "turbine-nextflow" or $platform == "linux/amd64")
+                  | $registry + "/" + $name + ":" + $platform + "-sha-" + $sha ]')
+          fi
+
+          matrix=$(jq -cn \
+            --arg registry "$REGISTRY" \
+            --arg sha "$GITHUB_SHA_VALUE" \
+            --argjson push "$push" \
+            --argjson sha_tags "$sha_tags" \
+            --arg nextflow_version "26.10.7" \
+            --arg sprocket_version "v0.34.1" \
+            --arg toil_ref "master" '
+            def entry($image; $platform; $runner; $build_args):
+              {
+                image: $image,
+                runner: $runner,
+                platform: $platform,
+                push: $push,
+                tags: [$sha_tags[]
+                  | select(startswith($registry + "/turbine-" + $image + ":" + $platform + "-sha-"))],
+                build_args: $build_args
+              };
+            {
+              include: [
+                # Nextflow upstream publishes no ARM64 manifest, so it is built
+                # for linux/amd64 only.
+                entry("nextflow"; "linux/amd64"; "ubuntu-latest"; {
+                  BASE_IMAGE: "nextflow/nextflow",
+                  NEXTFLOW_VERSION: $nextflow_version
+                }),
+                entry("sprocket"; "linux/amd64"; "ubuntu-latest"; {
+                  BASE_IMAGE: "ghcr.io/stjude-rust-labs/sprocket",
+                  SPROCKET_VERSION: $sprocket_version
+                }),
+                entry("sprocket"; "linux/arm64"; "ubuntu-24.04-arm"; {
+                  BASE_IMAGE: "ghcr.io/stjude-rust-labs/sprocket",
+                  SPROCKET_VERSION: $sprocket_version
+                }),
+                entry("toil"; "linux/amd64"; "ubuntu-latest"; {
+                  BASE_IMAGE: "python:3.12-slim",
+                  TOIL_REF: $toil_ref,
+                  # The runner image name is baked into TOIL_APPLIANCE_SELF, so
+                  # the published tag must be the tag workers pull at run time.
+                  TOIL_IMAGE: ($registry + "/turbine-toil:sha-" + $sha)
+                }),
+                entry("toil"; "linux/arm64"; "ubuntu-24.04-arm"; {
+                  BASE_IMAGE: "python:3.12-slim",
+                  TOIL_REF: $toil_ref,
+                  TOIL_IMAGE: ($registry + "/turbine-toil:sha-" + $sha)
+                })
+              ]
+            }')
+
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
+  # One job per matrix entry, each calling the shared build workflow. The
+  # platform, tag list, and build args are passed as plain inputs (a reusable
+  # workflow job cannot receive matrix expressions directly).
+  build:
+    name: ${{ matrix.image }} (${{ matrix.platform }})
+    needs: prepare
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
+    uses: ./.github/workflows/oci-image.yml
+    with:
+      image: turbine-${{ matrix.image }}
+      context: runner_images/${{ matrix.image }}
+      dockerfile: Dockerfile
+      platforms: ${{ format('["{0}"]', matrix.platform) }}
+      push: ${{ matrix.push }}
+      tags: ${{ toJSON(matrix.tags) }}
+      build_args: ${{ toJSON(matrix.build_args) }}
+    secrets:
+      QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+      QUAY_ROBOT_TOKEN: ${{ secrets.QUAY_ROBOT_TOKEN }}
+
+  publish:
+    name: Publish multi-architecture manifests
+    if: github.event_name == 'push'
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [nextflow, sprocket, toil]
+    steps:
+      - name: Log in to Quay
+        uses: docker/login-action@v4
+        with:
+          registry: quay.io
+          username: ${{ secrets.QUAY_USERNAME }}
+          password: ${{ secrets.QUAY_ROBOT_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Create the sha and latest manifest lists
+        env:
+          REGISTRY: ${{ env.REGISTRY }}
+          IMAGE_NAME: turbine-${{ matrix.image }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image="$REGISTRY/$IMAGE_NAME"
+          # The per-platform images pushed by the build job; one manifest list
+          # per tag rolls them up (Nextflow only has amd64).
+          sources=()
+          for platform in linux/amd64 linux/arm64; do
+            ref="$image:$platform-sha-$SOURCE_SHA"
+            if docker buildx imagetools inspect "$ref" >/dev/null 2>&1; then
+              sources+=("$ref")
+            fi
+          done
+          if [[ ${#sources[@]} -eq 0 ]]; then
+            echo "::error::no per-platform images found for $IMAGE_NAME"
+            exit 1
+          fi
+          docker buildx imagetools create \
+            --tag "$image:sha-$SOURCE_SHA" \
+            --tag "$image:latest" \
+            "${sources[@]}"
+          printf 'Published %s:sha-%s and %s:latest\n' "$image" "$SOURCE_SHA" "$image"
+

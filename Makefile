@@ -300,6 +300,8 @@ RUNNER_NF_IMAGE ?= quay.io/calypr/turbine-nextflow
 RUNNER_NF_TAG ?= local
 RUNNER_NF_BASE ?= nextflow/nextflow
 RUNNER_NF_VERSION ?= 26.10.7
+# Nextflow docker is currently only built on amd64.
+RUNNER_NF_ARCH ?= linux/amd64
 RUNNER_TEST_WORKSPACE ?= $(PWD)/.runner-test
 
 .PHONY: runner-nextflow
@@ -311,6 +313,7 @@ runner-nextflow:
 	fi; \
 	echo "Building Nextflow runner image $(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG) (base $(RUNNER_NF_BASE):$(RUNNER_NF_VERSION))..."; \
 	docker build \
+	  --platform "$(RUNNER_NF_ARCH)" \
 	  --build-arg BASE_IMAGE="$(RUNNER_NF_BASE)" \
 	  --build-arg NEXTFLOW_VERSION="$(RUNNER_NF_VERSION)" \
 	  -t "$(RUNNER_NF_IMAGE):$(RUNNER_NF_TAG)" \
